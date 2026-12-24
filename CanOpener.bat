@@ -1,7 +1,45 @@
 @echo off
-rem CanOpener - double-click to run (Windows)
+rem CanOpener - run one file and it does the rest (Windows).
+rem Double-click it. First run fetches CanOpener from GitHub, sets up Python's
+rem dependencies, then opens the app window.
 setlocal
-cd /d "%~dp0"
+set "DIR=%~dp0"
+set "APPDIR=%DIR%"
+
+rem If this folder does not already hold the app, fetch it from GitHub once.
+if not exist "%DIR%app.py" (
+  set "EXTRACT=%DIR%.co"
+  if not exist "%EXTRACT%\app.py" if not exist "%EXTRACT%\CanOpener-main\app.py" (
+    echo First run: fetching CanOpener from GitHub ^(one-time, a moment^)...
+    if exist "%EXTRACT%" rd /s /q "%EXTRACT%"
+    mkdir "%EXTRACT%"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest -Uri 'https://github.com/shreddybear/CanOpener/archive/refs/heads/main.zip' -OutFile '%EXTRACT%\co.zip'"
+    if errorlevel 1 (
+      echo.
+      echo Download failed - check your internet connection and double-click again.
+      pause
+      exit /b 1
+    )
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '%EXTRACT%\co.zip' -DestinationPath '%EXTRACT%' -Force"
+    if errorlevel 1 (
+      echo.
+      echo Could not unpack the download - double-click again.
+      pause
+      exit /b 1
+    )
+    del "%EXTRACT%\co.zip"
+  )
+  set "APPDIR=%EXTRACT%\CanOpener-main"
+  if not exist "%APPDIR%\app.py" set "APPDIR=%EXTRACT%"
+  if not exist "%APPDIR%\app.py" (
+    echo.
+    echo Setup failed - the app files could not be found.
+    pause
+    exit /b 1
+  )
+)
+
+cd /d "%APPDIR%"
 
 set "PYCMD="
 where python >nul 2>nul && set "PYCMD=python"
@@ -22,7 +60,7 @@ if not defined PYCMD (
 
 set "PYTHON_BIN=%PYCMD%"
 if not exist .venv\Scripts\python.exe (
-  echo First run: setting up CanOpener ^(a minute or two, you'll see progress^)...
+  echo Setting up CanOpener ^(a minute or two, you will see progress^)...
   echo.
   call install.bat
   if errorlevel 1 (
