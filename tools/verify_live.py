@@ -197,7 +197,7 @@ def build_scratch(full_db: str, scratch: pathlib.Path, force: bool = False) -> N
             con.execute(stmt)
         for t in ("sources", "records", "entity_mentions"):
             con.execute(f'INSERT INTO "{t}" SELECT * FROM src."{t}"')
-            print(f"  {t}: {con.execute(f'SELECT COUNT(*) FROM \"{t}\"').fetchone()[0]:,}")
+            print(f"  {t}: {con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]:,}")
     finally:
         con.close()
     full_con = duckdb.connect(full_db, read_only=True)
