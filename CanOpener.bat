@@ -7,33 +7,30 @@ set "DIR=%~dp0"
 set "APPDIR=%DIR%"
 
 rem If this folder does not already hold the app, fetch it from GitHub once.
+rem The download + unpack run inside a single PowerShell call so the folder
+rem handling is robust (no batch mkdir/rd, no chained ifs).
 if not exist "%DIR%app.py" (
-  set "EXTRACT=%DIR%.co"
-  if not exist "%EXTRACT%\app.py" if not exist "%EXTRACT%\CanOpener-main\app.py" (
+  set "APPDIR=%DIR%.co\CanOpener-main"
+  set "FRESH=1"
+  if exist "%DIR%.co\CanOpener-main\app.py" set "FRESH=0"
+  if exist "%DIR%.co\app.py" set "FRESH=0"
+  if "%FRESH%"=="1" (
     echo First run: fetching CanOpener from GitHub ^(one-time, a moment^)...
-    if exist "%EXTRACT%" rd /s /q "%EXTRACT%"
-    mkdir "%EXTRACT%"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Invoke-WebRequest -Uri 'https://github.com/shreddybear/CanOpener/archive/refs/heads/main.zip' -OutFile '%EXTRACT%\co.zip'"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "try{$ErrorActionPreference='Stop';$d='%DIR%.co';Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue;New-Item -ItemType Directory -Path $d | Out-Null;$z=Join-Path $d 'co.zip';Invoke-WebRequest -Uri 'https://github.com/shreddybear/CanOpener/archive/refs/heads/main.zip' -OutFile $z;Expand-Archive -Path $z -DestinationPath $d -Force;Remove-Item -LiteralPath $z;exit 0}catch{exit 1}"
     if errorlevel 1 (
       echo.
-      echo Download failed - check your internet connection and double-click again.
+      echo The download did not complete.
+      echo Usually this means the CanOpener repo is not public yet - the files
+      echo only download once it is public. If it is public, check your
+      echo connection and double-click again.
       pause
       exit /b 1
     )
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Path '%EXTRACT%\co.zip' -DestinationPath '%EXTRACT%' -Force"
-    if errorlevel 1 (
-      echo.
-      echo Could not unpack the download - double-click again.
-      pause
-      exit /b 1
-    )
-    del "%EXTRACT%\co.zip"
   )
-  set "APPDIR=%EXTRACT%\CanOpener-main"
-  if not exist "%APPDIR%\app.py" set "APPDIR=%EXTRACT%"
+  if not exist "%APPDIR%\app.py" set "APPDIR=%DIR%.co"
   if not exist "%APPDIR%\app.py" (
     echo.
-    echo Setup failed - the app files could not be found.
+    echo Setup failed - the app files could not be found after the download.
     pause
     exit /b 1
   )
