@@ -18,7 +18,8 @@ if not defined PYCMD (
 )
 "%PYCMD%" -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
 if errorlevel 1 (
-  echo Python 3.10 or newer is required (found: & "%PYCMD%" --version).
+  echo Python 3.10 or newer is required. Your version:
+  "%PYCMD%" --version
   exit /b 1
 )
 

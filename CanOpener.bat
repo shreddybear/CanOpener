@@ -64,18 +64,19 @@ if not defined PYCMD (
 )
 
 set "PYTHON_BIN=%PYCMD%"
-if not exist .venv\Scripts\python.exe (
-  echo Setting up CanOpener ^(a minute or two, you will see progress^)...
-  echo.
-  call install.bat
-  if errorlevel 1 (
-    echo.
-    echo Setup failed - fix the message above, then double-click again.
-    pause
-    exit /b 1
-  )
-  echo.
-)
+if exist .venv\Scripts\python.exe goto :venv_ok
+
+echo Setting up CanOpener - a minute or two, you will see progress...
+echo.
+call install.bat
+if errorlevel 1 goto :setup_failed
+if not exist .venv\Scripts\python.exe goto :setup_failed
+
+:venv_ok
+rem one quick check the dependencies really landed - a failed install must
+rem never open a window that dies silently
+.venv\Scripts\python.exe -c "import flask, duckdb, pandas, zstandard, webview" >nul 2>nul
+if errorlevel 1 goto :setup_failed
 
 rem launch without a console window
 if exist .venv\Scripts\pythonw.exe (
@@ -84,3 +85,10 @@ if exist .venv\Scripts\pythonw.exe (
   start "" .venv\Scripts\python.exe app.py
 )
 endlocal & exit /b 0
+
+:setup_failed
+echo.
+echo Setup failed - the steps above did not finish.
+echo Read the message above it, fix it, then double-click CanOpener.bat again.
+pause
+exit /b 1
