@@ -6,36 +6,44 @@ setlocal
 set "DIR=%~dp0"
 set "APPDIR=%DIR%"
 
-rem If this folder does not already hold the app, fetch it from GitHub once.
-rem The download + unpack run inside a single PowerShell call so the folder
-rem handling is robust (no batch mkdir/rd, no chained ifs).
-if not exist "%DIR%app.py" (
+rem A full copy already holds the app - just run it.
+if exist "%DIR%app.py" goto :ready
+
+rem Already fetched into the .co folder beside this file - just run it.
+if exist "%DIR%.co\CanOpener-main\app.py" (
   set "APPDIR=%DIR%.co\CanOpener-main"
-  set "FRESH=1"
-  if exist "%DIR%.co\CanOpener-main\app.py" set "FRESH=0"
-  if exist "%DIR%.co\app.py" set "FRESH=0"
-  if "%FRESH%"=="1" (
-    echo First run: fetching CanOpener from GitHub ^(one-time, a moment^)...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "try{$ErrorActionPreference='Stop';$d='%DIR%.co';Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue;New-Item -ItemType Directory -Path $d | Out-Null;$z=Join-Path $d 'co.zip';Invoke-WebRequest -Uri 'https://github.com/shreddybear/CanOpener/archive/refs/heads/main.zip' -OutFile $z;Expand-Archive -Path $z -DestinationPath $d -Force;Remove-Item -LiteralPath $z;exit 0}catch{exit 1}"
-    if errorlevel 1 (
-      echo.
-      echo The download did not complete.
-      echo Usually this means the CanOpener repo is not public yet - the files
-      echo only download once it is public. If it is public, check your
-      echo connection and double-click again.
-      pause
-      exit /b 1
-    )
-  )
-  if not exist "%APPDIR%\app.py" set "APPDIR=%DIR%.co"
-  if not exist "%APPDIR%\app.py" (
-    echo.
-    echo Setup failed - the app files could not be found after the download.
-    pause
-    exit /b 1
-  )
+  goto :ready
+)
+if exist "%DIR%.co\app.py" (
+  set "APPDIR=%DIR%.co"
+  goto :ready
 )
 
+rem First run: fetch the app from GitHub (one-time). Everything below uses the
+rem stable %DIR% so nothing is set-and-used inside a single if-block.
+echo First run: fetching CanOpener from GitHub ^(one-time, a moment^)...
+if exist "%DIR%.co" rd /s /q "%DIR%.co"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try{$ErrorActionPreference='Stop';$d='%DIR%.co';Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue;New-Item -ItemType Directory -Path $d | Out-Null;$z=Join-Path $d 'co.zip';Invoke-WebRequest -Uri 'https://github.com/shreddybear/CanOpener/archive/refs/heads/main.zip' -OutFile $z;Expand-Archive -Path $z -DestinationPath $d -Force;Remove-Item -LiteralPath $z;exit 0}catch{exit 1}"
+if errorlevel 1 (
+  echo.
+  echo The download did not complete.
+  echo Usually this means the CanOpener repo is not public yet - the files
+  echo only download once it is public. If it is public, check your
+  echo connection and double-click again.
+  pause
+  exit /b 1
+)
+
+set "APPDIR=%DIR%.co\CanOpener-main"
+if not exist "%APPDIR%\app.py" set "APPDIR=%DIR%.co"
+if not exist "%APPDIR%\app.py" (
+  echo.
+  echo Setup failed - the app files could not be found after the download.
+  pause
+  exit /b 1
+)
+
+:ready
 cd /d "%APPDIR%"
 
 set "PYCMD="
