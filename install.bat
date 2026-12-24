@@ -24,18 +24,32 @@ if errorlevel 1 (
 )
 
 if not exist .venv (
-  echo ==^> Creating virtual environment (.venv^)
+  echo ==^> 1/5 Creating virtual environment (.venv^)
   "%PYCMD%" -m venv .venv
+) else (
+  echo ==^> 1/5 Virtual environment already there - keeping it
+)
+if not exist .venv\Scripts\python.exe (
+  echo.
+  echo Could not create the virtual environment - see the error above.
+  exit /b 1
 )
 call .venv\Scripts\activate.bat
-python -m pip install --quiet --upgrade pip
-echo ==^> Installing dependencies (duckdb, flask, pandas^)
-python -m pip install --quiet -r requirements.txt
-echo ==^> Installing desktop window (pywebview - uses the built-in WebView2^)
-python -m pip install --quiet pywebview
-
-echo ==^> Initializing local database
+echo ==^> 2/5 Updating pip
+python -m pip install --upgrade pip
+echo.
+echo ==^> 3/5 Installing the data + web dependencies (duckdb, flask, pandas, zstandard)
+echo      This downloads a few hundred MB of wheels - the long step, a few minutes.
+python -m pip install -r requirements.txt
+if errorlevel 1 goto :failed
+echo.
+echo ==^> 4/5 Installing the desktop window (pywebview - uses the built-in WebView2^)
+python -m pip install pywebview
+if errorlevel 1 goto :failed
+echo.
+echo ==^> 5/5 Initializing the local database
 python canopy.py init
+if errorlevel 1 goto :failed
 
 if "%~1"=="--full" (
   echo ==^> Downloading all auto-downloadable sources (full dataset, ~3 GB, a long while^)
@@ -60,3 +74,9 @@ echo.
 echo Live portal searches (grants / travel / contracts / ATI) work with no
 echo local data - searches for a source without local data fetch it live.
 exit /b 0
+
+:failed
+echo.
+echo Install did not finish - see the error above. Fix it, then run install.bat again.
+pause
+exit /b 1
