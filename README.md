@@ -9,9 +9,24 @@ the box.
 
 ## Getting started
 
-No terminal, no commands.
+A terminal is only needed once — to fetch the app. Everything after that is
+double-click, no commands.
 
-### Step 1 — get Python (skip if you already have it)
+### Step 1 — get the app onto your machine (one-time)
+
+CanOpener is a small folder of plain files — the [repo](https://github.com/shreddybear/CanOpener).
+Pull it onto the machine once:
+
+- **No terminal:** open the repo in your browser → **Code** → **Download .zip** → unzip.
+- **With git:**
+  ```bash
+  git clone git@github.com:shreddybear/CanOpener.git
+  # or, over HTTPS:  git clone https://github.com/shreddybear/CanOpener.git
+  ```
+
+Either way you now have a `CanOpener` folder holding the launchers below.
+
+### Step 2 — get Python (skip if you already have it)
 
 CanOpener needs **Python 3.10 or newer** (one-time, ~30 seconds):
 
@@ -19,7 +34,7 @@ CanOpener needs **Python 3.10 or newer** (one-time, ~30 seconds):
 - **Windows** — download the installer from [python.org](https://www.python.org/downloads/) and tick **“Add python.exe to PATH”** on the first screen.
 - **Linux** — you almost certainly have it (Ubuntu/Debian: `python3 --version`).
 
-### Step 2 — double-click the launcher
+### Step 3 — double-click the launcher
 
 | You're on | Double-click |
 |---|---|
@@ -33,7 +48,7 @@ double-click → the window opens, nothing else happens.
 
 That's it. You can close the terminal window when you see the app.
 
-### Step 3 — choose your data (the Data screen)
+### Step 4 — choose your data (the Data screen)
 
 The first time the app opens, the **Data** screen lets you choose how you
 get *each* source — every source sits in one of three states:
@@ -55,7 +70,7 @@ background (progress bar); *Later* starts live-only. You can return to this
 screen any time from the Sources tab → *Data setup*, and updates to your
 local sources happen on demand (Sources tab → *Update*) — never silently.
 
-### Step 4 — search
+### Step 5 — search
 
 Type a keyword (finds records that *mention* it) or an entity name
 (person/org — finds records that *involve* them), pick sources if you like,
