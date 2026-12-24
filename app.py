@@ -80,6 +80,7 @@ def _has_display() -> bool:
 
 
 def run_window(db_path: str, port: int) -> None:
+    import os
     import threading
     import time
 
@@ -98,7 +99,8 @@ def run_window(db_path: str, port: int) -> None:
             if _port_open(port):
                 break
             time.sleep(0.2)
-    icon = ROOT / "app" / "static" / "img" / "logo-256.png"
+    # the WinForms backend does System.Drawing.Icon(path), which rejects PNGs
+    icon = ROOT / "app" / "static" / "img" / ("logo.ico" if os.name == "nt" else "logo-256.png")
     webview.create_window("CanOpener", f"http://127.0.0.1:{port}", width=1500, height=950)
     webview.start(icon=str(icon) if icon.exists() else None)
     print("CanOpener window closed." + ("  (existing server left running)" if reusing else "  (server stopped)"))
