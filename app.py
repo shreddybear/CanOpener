@@ -40,9 +40,13 @@ def _lan_ip() -> str:
 
 
 def _preload_minizip() -> None:
-    """PyQt6-WebEngine needs libminizip.so.1; use the system copy or the vendored one."""
+    """PyQt6-WebEngine needs libminizip.so.1 (Linux only); use the system copy or the vendored one."""
     import ctypes
+    import os
+    import sys
 
+    if sys.platform != "linux":
+        return
     try:
         ctypes.CDLL("libminizip.so.1")
         return
@@ -53,13 +57,15 @@ def _preload_minizip() -> None:
         pathlib.Path("/snap/gnome-46-2404/current/usr/lib/aarch64-linux-gnu/libminizip.so.1"),
     ]
     for c in candidates:
-        if c.exists():
+        if not c.exists():
+            continue
+        try:
             ctypes.CDLL(str(c), mode=ctypes.RTLD_GLOBAL)
-            # QtWebEngine spawns helper processes; they need the lib on their own
-            import os
-
-            os.environ["LD_LIBRARY_PATH"] = str(c.parent) + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
-            return
+        except OSError:
+            continue
+        # QtWebEngine spawns helper processes; they need the lib on their own
+        os.environ["LD_LIBRARY_PATH"] = str(c.parent) + os.pathsep + os.environ.get("LD_LIBRARY_PATH", "")
+        return
 
 
 def _has_display() -> bool:
@@ -145,4 +151,17 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        import sys
+        import traceback
+
+        tb = traceback.format_exc()
+        sys.stderr.write(tb)
+        # pythonw (double-click launch) has no console - keep the traceback visible
+        try:
+            (ROOT / "canopener-error.log").write_text(tb, encoding="utf-8")
+        except OSError:
+            pass
+        sys.exit(1)
