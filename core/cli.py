@@ -268,7 +268,8 @@ def cmd_bundle(args):
                 con.execute(stmt)
         for t in ("sources", "records", "entity_mentions"):
             con.execute(f'INSERT INTO "{t}" SELECT * FROM src."{t}"')
-            print(f"  {t}: {con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchall()[0][0]:,}")
+            count = con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchall()[0][0]
+            print(f"  {t}: {count:,}")
         con.close()
     finally:
         con.close()
