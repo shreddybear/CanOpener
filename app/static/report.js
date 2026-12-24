@@ -1,0 +1,813 @@
+/* CanOpener report — a pumped-out government record report.
+   Canvas-rendered "official sheet of record": paper sheet, ink + flag-red
+   accents, masthead with a date stamp, identity strip, rule-separated
+   sections, provenance stamp, footer with the theme flag. Zoom, highlight
+   (rectangle/circle/color/undo/clear), layout modes (Balanced / Who / Money /
+   Evidence — modes reorder + emphasize, non-focus sections fade), copy image,
+   copy as text, export PNG. No external libraries. */
+(function () {
+  "use strict";
+
+  const W = 900;         // sheet width
+  const M = 36;          // outer margin
+  const PAPER = "#f7f4ee";
+  const PAPER2 = "#efe9df";
+  const INK = "#1b2434";
+  const INK2 = "#45516b";
+  const RED = "#c8341f";
+  const LINE = "#d9d2c2";
+  const DIMT = "#8a8272";
+  const FONT = "'Segoe UI','Helvetica Neue',Arial,sans-serif";
+  const MONO = "Consolas,'Liberation Mono',Menlo,monospace";
+
+  let st = null;         // {rec, layout, mode, zoom, color, shapes, drawing}
+
+  function $(id) { return document.getElementById(id); }
+  function money(v) {
+    if (v == null) return "—";
+    return "$" + (+v).toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function dateLine(d) {
+    if (!d) return "—";
+    const p = String(d).split("-");
+    if (p.length < 3) return d;
+    const mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+p[1] - 1];
+    return `${mo} ${+p[2]}, ${p[0]}`;
+  }
+  function stampParts(d) {
+    if (!d) return { day: "—", sub: "NO DATE" };
+    const p = String(d).split("-");
+    if (p.length < 3) return { day: String(d).slice(0, 4), sub: "YEAR ONLY" };
+    const mo = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][+p[1] - 1];
+    return { day: String(+p[2]), sub: `${mo} ${p[0]}` };
+  }
+  function mentions(rec, role, type) {
+    return (rec.mentions || []).filter((m) => (!role || m.role === role) && (!type || m.entity_type === type)).map((m) => m.entity_raw);
+  }
+  function first(rec, role, type) { return mentions(rec, role, type)[0] || ""; }
+  function fetchLabel(f) {
+    return {
+      bulk_live: "fetched live from the official host",
+      bulk_archived: "archived copy of the official file",
+      on_demand: "live government portal fetch",
+      user_supplied: "file provided by the user",
+    }[f] || f || "—";
+  }
+  function provRows(rec) {
+    const rows = [];
+    if (rec.source_url) rows.push(["SOURCE", rec.source_url]);
+    if (rec.mirror_url) rows.push(["MIRROR", rec.mirror_url]);
+    if (rec.snapshot_at) rows.push(["SNAPSHOT", String(rec.snapshot_at).slice(0, 16).replace("T", " ")]);
+    if (rec.capture_date) rows.push(["CAPTURED", String(rec.capture_date).slice(0, 16).replace("T", " ")]);
+    rows.push(["FETCH", fetchLabel(rec.fetch_method)]);
+    rows.push(["LOCAL ID", String(rec.record_id || "").slice(0, 26) + "…"]);
+    return rows;
+  }
+
+  /* ---------- layout builders ---------- */
+
+  function layoutLobbyingMcr(r) {
+    const e = r.extra || {};
+    const client = first(r, "client_organization", "org") || "";
+    const inst = first(r, "institution", "org") || "";
+    const poh = mentions(r, "public_office_holder", "person");
+    const reg = first(r, "registrant", "person") || "";
+    return {
+      type: "MONTHLY COMMUNICATION",
+      title: client || r.title,
+      subtitle: inst,
+      dateLine: dateLine(r.record_date),
+      ref: r.source_ref || "",
+      stats: [
+        ["COMMUNICATION", dateLine(r.record_date)],
+        ["POSTED", e.posted_date ? dateLine(e.posted_date) : "—"],
+        ["OFFICIALS", String(poh.length)],
+      ],
+      sections: [
+        { label: "WHAT THE COMMUNICATION WAS ABOUT", tags: [], items: (e.subject_details || e.subject_codes || []).length ?
+          [{ k: null, v: (e.subject_details || e.subject_codes).join(" • ") }] : [{ k: null, v: "—" }] },
+        { label: "ORGANIZATION", tags: ["who"], items: [{ k: "CLIENT / ORGANIZATION", v: client || "—" }] },
+        { label: "GOVERNMENT CONTACT", tags: ["who", "evidence"], items: [
+          { k: "GOVERNMENT INSTITUTION(S)", v: inst || "—" },
+          { k: "PUBLIC OFFICE HOLDER(S)", v: poh.length ? poh.join("; ") : "—" },
+        ] },
+        { label: "FILING CONTEXT", tags: ["who"], items: [
+          { k: "REGISTRANT", v: reg || "—" },
+          ...(e.registrant_number ? [[ "REGISTRANT NUMBER", e.registrant_number ]] : []),
+        ] },
+      ],
+    };
+  }
+
+  function layoutTravel(r) {
+    const e = r.extra || {};
+    const trav = first(r, "traveller", "person") || "";
+    const dept = first(r, "institution", "org") || "";
+    let dur = "—";
+    if (r.record_date && e.end_date) {
+      const a = new Date(r.record_date), b = new Date(e.end_date);
+      if (!isNaN(a) && !isNaN(b)) dur = Math.max(1, Math.round((b - a) / 864e5) + 1) + " DAYS";
+    }
+    return {
+      type: "TRAVEL RECORD",
+      title: trav || r.title,
+      subtitle: dept,
+      dateLine: r.record_date && e.end_date ? `${dateLine(r.record_date)} to ${dateLine(e.end_date)}` : dateLine(r.record_date),
+      ref: r.source_ref || "",
+      stats: [
+        ["TOTAL TRIP", money(r.amount)],
+        ["AIRFARE", money(e.airfare)],
+        ["DURATION", dur],
+      ],
+      sections: [
+        { label: "ITINERARY", tags: [], items: [{ k: "DESTINATION", v: e.destination || "—" }] },
+        { label: "TRIP DETAILS", tags: ["who"], items: [
+          { k: "DEPARTMENT", v: dept || "—" },
+          { k: "PURPOSE", v: e.purpose || "—" },
+        ] },
+      ],
+    };
+  }
+
+  function layoutGrants(r) {
+    const e = r.extra || {};
+    const recip = first(r, null, "org") || "";
+    const dept = e.owner_org_title || "";
+    return {
+      type: "GRANT / CONTRIBUTION",
+      title: recip || r.title,
+      subtitle: dept,
+      dateLine: dateLine(r.record_date),
+      ref: r.source_ref || "",
+      stats: [
+        ["AMOUNT", money(r.amount)],
+        ["RECIPIENT TYPE", e.recipient_type || "—"],
+        ["FISCAL YEAR", r.record_date ? String(r.record_date).slice(0, 4) : "—"],
+      ],
+      sections: [
+        { label: "PROGRAM / FUNDING", tags: [], items: [{ k: null, v: e.program || "—" }] },
+        { label: "PUBLISHED DESCRIPTION", tags: [], items: [{ k: null, v: e.description || "—" }] },
+        ...(e.expected_results ? [{ label: "EXPECTED RESULTS", tags: [], items: [{ k: null, v: e.expected_results }] }] : []),
+        ...(e.additional_information ? [{ label: "ADDITIONAL INFORMATION", tags: [], items: [{ k: null, v: e.additional_information }] }] : []),
+        { label: "RECIPIENT", tags: ["who", "money"], items: [
+          { k: "ORGANIZATION", v: recip || "—" },
+          ...(e.recipient_province ? [[ "PROVINCE / TERRITORY", e.recipient_province ]] : []),
+          ...(e.recipient_city ? [[ "CITY", e.recipient_city ]] : []),
+          ...(e.federal_riding ? [[ "FEDERAL RIDING", e.federal_riding ]] : []),
+        ] },
+        { label: "AGREEMENT", tags: ["money"], items: [
+          ["TYPE", e.agreement_type || "—"],
+          ["AGREEMENT NUMBER", e.agreement_number || "—"],
+          ["END DATE", e.agreement_end_date ? dateLine(e.agreement_end_date) : "—"],
+        ] },
+        ...(e.naics ? [{ label: "CLASSIFICATION", tags: ["evidence"], items: [["NAICS", e.naics]] }] : []),
+      ],
+    };
+  }
+
+  function layoutContracts(r) {
+    const e = r.extra || {};
+    const sup = first(r, "supplier", "org") || first(r, null, "org") || "";
+    const dept = first(r, "department", "org") || first(r, "institution", "org") || "";
+    return {
+      type: "GOVERNMENT CONTRACT",
+      title: sup || r.title,
+      subtitle: dept,
+      dateLine: e.contract_start ? dateLine(e.contract_start) : dateLine(r.record_date),
+      ref: r.source_ref || "",
+      stats: [
+        ["CONTRACT VALUE", money(r.amount)],
+        ["STATUS", e.status || "—"],
+        ["INSTRUMENT", e.instrument_type || "—"],
+      ],
+      sections: [
+        { label: "CONTRACT", tags: ["money"], items: [
+          ["START", e.contract_start ? dateLine(e.contract_start) : "—"],
+          ["END", e.contract_end ? dateLine(e.contract_end) : "—"],
+          ["TOTAL VALUE (AS FILED)", e.total_contract_value || "—"],
+        ] },
+        { label: "PROCUREMENT", tags: ["evidence"], items: [
+          ["CATEGORY", e.procurement_category || "—"],
+          ["DESCRIPTION", e.unspsc_description || "—"],
+        ] },
+        { label: "SUPPLIER", tags: ["who"], items: [
+          { k: "ORGANIZATION", v: sup || "—" },
+          ...(e.supplier_city ? [[ "CITY", e.supplier_city ]] : []),
+          ...(e.supplier_province ? [[ "PROVINCE", e.supplier_province ]] : []),
+        ] },
+      ],
+    };
+  }
+
+  function layoutGeneric(r) {
+    const e = r.extra || {};
+    const stats = [["RECORDED", dateLine(r.record_date)]];
+    if (r.amount != null) stats.push(["AMOUNT", money(r.amount)]);
+    stats.push(["SOURCE", r.source_id]);
+    const items = Object.entries(e)
+      .filter(([k, v]) => k !== "content" && v != null && v !== "")
+      .map(([k, v]) => [k.replace(/_/g, " ").toUpperCase(), Array.isArray(v) ? v.join(", ") : v]);
+    const ents = (r.mentions || []).map((m) => `${m.entity_raw}  [${m.role || m.entity_type}]`);
+    const L = {
+      type: e.doc_type ? `${r.source_id} ${e.doc_type}`.toUpperCase() : r.source_id.toUpperCase(),
+      title: r.title,
+      subtitle: e.organization || e.owner_org_title || "",
+      dateLine: dateLine(r.record_date),
+      ref: r.source_ref || "",
+      stats,
+      sections: [
+        ...(items.length ? [{ label: "DETAILS", tags: [], items }] : []),
+        ...(ents.length ? [{ label: "ENTITIES", tags: ["who"], items: ents.map((v) => ({ k: null, v })) }] : []),
+      ],
+    };
+    if (typeof e.content === "string" && e.content.length > 300) {
+      L.fulltext = { label: "FULL TEXT", text: e.content };
+    }
+    return L;
+  }
+
+  function layoutRecord(r) {
+    const f = {
+      lobbying_mcr: layoutLobbyingMcr,
+      travel: layoutTravel,
+      grants: layoutGrants,
+      contracts: layoutContracts,
+    }[r.source_id];
+    const L = (f || layoutGeneric)(r);
+    L.rec = r;
+    L.sections = (L.sections || []).map((s) => ({
+      label: s.label,
+      tags: s.tags || [],
+      items: s.items.map((it) => Array.isArray(it) ? { k: it[0], v: it[1] } : it),
+    })).filter((s) => s.items.length);
+    return L;
+  }
+
+  /* ---------- canvas primitives ---------- */
+
+  let _mctx = null;
+  function measure() {
+    if (!_mctx) _mctx = document.createElement("canvas").getContext("2d");
+    return _mctx;
+  }
+
+  function wrap(ctx, text, maxW, maxLines) {
+    const words = String(text == null ? "" : text).split(/\s+/);
+    const lines = [];
+    let cur = "", overflow = false;
+    for (const w of words) {
+      const t = cur ? cur + " " + w : w;
+      if (ctx.measureText(t).width <= maxW) cur = t;
+      else {
+        if (cur) lines.push(cur);
+        else overflow = true;
+        cur = w;
+        if (lines.length === maxLines - 1) { overflow = true; break; }
+      }
+    }
+    if (cur) {
+      if (lines.length < maxLines) lines.push(cur);
+      else overflow = true;
+    }
+    if (overflow && lines.length === maxLines) {
+      let last = lines[maxLines - 1];
+      while (ctx.measureText(last + "…").width > maxW && last.length) last = last.slice(0, -1);
+      lines[maxLines - 1] = last + "…";
+    }
+    return lines;
+  }
+
+  function trunc(ctx, text, maxW) {
+    const t = String(text == null ? "" : text);
+    if (ctx.measureText(t).width <= maxW) return t;
+    let last = t;
+    while (ctx.measureText(last + "…").width > maxW && last.length) last = last.slice(0, -1);
+    return last + "…";
+  }
+
+  function drawSpaced(ctx, text, x, y, sp) {
+    for (const ch of text) { ctx.fillText(ch, x, y); x += ctx.measureText(ch).width + sp; }
+  }
+
+  function rrect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  /* ---------- mode ---------- */
+
+  function focusTag(mode) {
+    return { balanced: null, who: "who", money: "money", evidence: "evidence" }[mode] || null;
+  }
+
+  function orderedSections(L, mode) {
+    const s = L.sections.slice();
+    const tag = focusTag(mode);
+    if (!tag) return s;
+    s.sort((a, b) => (b.tags.includes(tag) ? 1 : 0) - (a.tags.includes(tag) ? 1 : 0));
+    return s;
+  }
+
+  function isFocus(sec, mode) {
+    const tag = focusTag(mode);
+    return !!tag && sec.tags.includes(tag);
+  }
+
+  /* ---------- heights (must mirror the draw exactly) ---------- */
+
+  function headerH(L) {
+    const ctx = measure();
+    ctx.font = `700 26px ${FONT}`;
+    const tl = wrap(ctx, L.title, W - M * 2 - 190, 3).length;
+    return 62 + tl * 35 + (L.subtitle ? 26 : 0) + 24;
+  }
+
+  const STRIP_H = 64;
+
+  function itemH(ctx, it, vW, maxLines) {
+    const vlines = wrap(ctx, it.v, vW, maxLines).length;
+    return 16 + vlines * 18 + 10;
+  }
+
+  function sectionH(sec, mode, colW) {
+    const ctx = measure();
+    const ev = sec.tags.includes("evidence");
+    const maxL = ev ? 6 : 3;
+    let h = 30; // tick + label block
+    for (const it of sec.items) {
+      const vW = it.k ? colW - 178 : colW - 24;
+      h += itemH(ctx, it, vW, maxL);
+    }
+    return h + 8;
+  }
+
+  function packColumns(sections, mode, colW) {
+    const colH = [0, 0];
+    for (const sec of sections) {
+      const sh = sectionH(sec, mode, colW);
+      const c = colH[0] <= colH[1] ? 0 : 1;
+      colH[c] += sh + 18;
+    }
+    return Math.max(colH[0], colH[1]);
+  }
+
+  function fulltextH(L) {
+    if (!L.fulltext) return 0;
+    const ctx = measure();
+    ctx.font = `400 11.5px ${FONT}`;
+    const n = Math.min(26, wrap(ctx, L.fulltext.text, W - M * 2 - 24, 100000).length);
+    return 34 + n * 17 + 12;
+  }
+
+  function provH(L, mode) {
+    const rows = provRows(L.rec);
+    const lineH = mode === "evidence" ? 20 : 19;
+    return 48 + rows.length * lineH + 16;
+  }
+
+  function totalH(L, mode) {
+    const colW = (W - M * 2 - 20) / 2;
+    const evFirst = mode === "evidence";
+    let h = M + headerH(L) + 18 + STRIP_H;
+    if (evFirst) h += 22 + provH(L, mode) + 22;
+    h += 22 + packColumns(orderedSections(L, mode), mode, colW);
+    if (L.fulltext) h += 22 + fulltextH(L);
+    if (!evFirst) h += 22 + provH(L, mode);
+    h += 16 + 34; // footer
+    return h;
+  }
+
+  /* ---------- draw ---------- */
+
+  function drawMasthead(ctx, L, y0) {
+    const w0 = W - M * 2;
+    // kicker
+    ctx.fillStyle = RED;
+    ctx.font = `700 11px ${FONT}`;
+    drawSpaced(ctx, "GOVERNMENT OF CANADA RECORD", M, y0 + 14, 2.2);
+    ctx.fillRect(M, y0 + 22, 150, 2);
+    // date stamp (right)
+    const sx = M + w0 - 104, sy = y0 + 2;
+    const sp = stampParts(L.rec.record_date);
+    ctx.fillStyle = PAPER2;
+    rrect(ctx, sx, sy, 104, 84, 6);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(200,52,31,.55)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 4]);
+    rrect(ctx, sx, sy, 104, 84, 6);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = INK;
+    ctx.font = `800 30px ${FONT}`;
+    ctx.textAlign = "center";
+    ctx.fillText(sp.day, sx + 52, sy + 40);
+    ctx.fillStyle = DIMT;
+    ctx.font = `600 10px ${FONT}`;
+    ctx.fillText(sp.sub, sx + 52, sy + 58);
+    if (L.ref) {
+      ctx.fillStyle = INK2;
+      ctx.font = `600 8.5px ${MONO}`;
+      ctx.fillText(trunc(ctx, "REF " + L.ref, 94), sx + 52, sy + 74);
+    }
+    ctx.textAlign = "left";
+    // type
+    ctx.fillStyle = INK;
+    ctx.font = `800 19px ${FONT}`;
+    drawSpaced(ctx, L.type, M, y0 + 56, 1.6);
+    // title
+    ctx.font = `700 26px ${FONT}`;
+    const tl = wrap(ctx, L.title, w0 - 190, 3);
+    tl.forEach((t, i) => ctx.fillText(t, M, y0 + 90 + i * 35));
+    if (L.subtitle) {
+      ctx.fillStyle = INK2;
+      ctx.font = `400 13px ${FONT}`;
+      ctx.fillText(trunc(ctx, L.subtitle, w0 - 190), M, y0 + 90 + tl.length * 35 + 14);
+    }
+    // bottom hairline + red tick
+    const hy = y0 + headerH(L);
+    ctx.fillStyle = LINE;
+    ctx.fillRect(M, hy, w0, 1.5);
+    ctx.fillStyle = RED;
+    ctx.fillRect(M, hy - 1, 58, 3.5);
+  }
+
+  function isMoneyStat(label) {
+    return /AMOUNT|VALUE|TRIP/.test(label);
+  }
+
+  function drawStrip(ctx, L, y, mode) {
+    const w0 = W - M * 2;
+    const n = L.stats.length;
+    ctx.fillStyle = PAPER2;
+    rrect(ctx, M, y, w0, STRIP_H, 8);
+    ctx.fill();
+    const bw = w0 / n;
+    L.stats.forEach((s, i) => {
+      const x = M + i * bw;
+      if (i > 0) {
+        ctx.fillStyle = LINE;
+        ctx.fillRect(x, y + 12, 1, STRIP_H - 24);
+      }
+      const money = isMoneyStat(s[0]);
+      ctx.fillStyle = DIMT;
+      ctx.font = `600 10px ${FONT}`;
+      drawSpaced(ctx, s[0], x + 16, y + 25, 0.8);
+      ctx.fillStyle = money ? RED : INK;
+      ctx.font = `700 ${(mode === "money" && money ? 20 : money ? 16.5 : 15.5)}px ${FONT}`;
+      ctx.fillText(trunc(ctx, String(s[1]), bw - 32), x + 16, y + 50);
+    });
+  }
+
+  function drawSection(ctx, sec, x, top, colW, mode) {
+    const ev = sec.tags.includes("evidence");
+    const maxL = ev ? 6 : 3;
+    const focus = isFocus(sec, mode);
+    const y = top + 12; // label baseline
+    ctx.font = `700 12px ${FONT}`;
+    const lw = ctx.measureText(sec.label).width + sec.label.length; // +letter spacing approx
+    if (focus) {
+      ctx.fillStyle = "rgba(200,52,31,.13)";
+      rrect(ctx, x - 10, y - 14, lw + 30, 21, 4);
+      ctx.fill();
+    }
+    ctx.fillStyle = RED;
+    ctx.fillRect(x, y - 11, 4, 15);
+    ctx.fillStyle = INK;
+    ctx.font = `700 12px ${FONT}`;
+    drawSpaced(ctx, sec.label, x + 11, y, 1);
+    let ty = y + 18;
+    for (const it of sec.items) {
+      const vW = it.k ? colW - 178 : colW - 24;
+      const vlines = wrap(ctx, it.v, vW, maxL);
+      if (it.k) {
+        ctx.fillStyle = DIMT;
+        ctx.font = `600 10.5px ${FONT}`;
+        drawSpaced(ctx, String(it.k).toUpperCase(), x + 12, ty, 0.5);
+      }
+      ctx.fillStyle = INK;
+      ctx.font = `500 13px ${FONT}`;
+      vlines.forEach((t, i) => ctx.fillText(t, it.k ? x + 166 : x + 12, ty + i * 18));
+      ty += 16 + vlines.length * 18 + 10;
+      ctx.fillStyle = LINE;
+      ctx.fillRect(x + 12, ty - 10, colW - 24, 1);
+    }
+    return top + sectionH(sec, mode, colW);
+  }
+
+  function drawBody(ctx, L, top, mode) {
+    const colW = (W - M * 2 - 20) / 2;
+    const secs = orderedSections(L, mode);
+    const tag = focusTag(mode);
+    const curs = [top, top];
+    for (const sec of secs) {
+      const sh = sectionH(sec, mode, colW);
+      const c = curs[0] <= curs[1] ? 0 : 1;
+      const x = M + c * (colW + 20);
+      ctx.save();
+      if (tag && !isFocus(sec, mode)) ctx.globalAlpha = 0.55;
+      drawSection(ctx, sec, x, curs[c], colW, mode);
+      ctx.restore();
+      curs[c] += sh + 18;
+    }
+    return Math.max(curs[0], curs[1]);
+  }
+
+  function drawFulltext(ctx, L, top) {
+    const w0 = W - M * 2;
+    ctx.fillStyle = RED;
+    ctx.fillRect(M, top + 1, 4, 15);
+    ctx.fillStyle = INK;
+    ctx.font = `700 12px ${FONT}`;
+    drawSpaced(ctx, L.fulltext.label, M + 11, top + 12, 1);
+    ctx.font = `400 11.5px ${FONT}`;
+    const lines = wrap(ctx, L.fulltext.text, w0 - 24, 26);
+    lines.forEach((t, i) => {
+      const last = i === lines.length - 1 && lines.length === 26;
+      ctx.fillStyle = last ? DIMT : INK2;
+      ctx.fillText(last ? t + " … (full text in the local record)" : t, M + 12, top + 34 + i * 17);
+    });
+    return top + fulltextH(L);
+  }
+
+  function drawProv(ctx, L, top, w, mode) {
+    const x = M;
+    const h = provH(L, mode);
+    const rows = provRows(L.rec);
+    const lineH = mode === "evidence" ? 20 : 19;
+    ctx.fillStyle = PAPER2;
+    rrect(ctx, x, top, w, h, 8);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(200,52,31,.7)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 5]);
+    rrect(ctx, x, top, w, h, 8);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = RED;
+    ctx.font = `700 10px ${FONT}`;
+    drawSpaced(ctx, "OFFICIAL PROVENANCE — LOCAL VERIFICATION", x + 16, top + 26, 1.2);
+    ctx.font = `${mode === "evidence" ? 12.5 : 11.5}px ${MONO}`;
+    rows.forEach((r, i) => {
+      const ry = top + 48 + i * lineH;
+      ctx.fillStyle = DIMT;
+      ctx.fillText(r[0], x + 16, ry);
+      ctx.fillStyle = INK2;
+      const val = r[0] === "LOCAL ID" ? r[1] : trunc(ctx, r[1], w - 120 - 150);
+      ctx.fillText(val, x + 96, ry);
+    });
+    // VERIFIED LOCAL stamp mark
+    const sw = 122, sh = 32;
+    const mx = x + w - 16 - sw, my = top + (h - sh) / 2;
+    ctx.save();
+    ctx.fillStyle = RED;
+    rrect(ctx, mx, my, sw, sh, 4);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = `800 9.5px ${FONT}`;
+    const label = "VERIFIED LOCAL";
+    const tw = ctx.measureText(label).width + label.length * 1.5;
+    drawSpaced(ctx, label, mx + (sw - tw) / 2, my + 20, 1.5);
+    ctx.restore();
+    return top + h;
+  }
+
+  function drawFooter(ctx, L, y) {
+    const w0 = W - M * 2;
+    ctx.fillStyle = LINE;
+    ctx.fillRect(M, y, w0, 1);
+    ctx.fillStyle = DIMT;
+    ctx.font = `400 10px ${FONT}`;
+    ctx.fillText("CANOPENER — local, yours, searchable", M, y + 22);
+    const now = new Date();
+    const mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][now.getMonth()];
+    const stamp = `printed ${now.getDate()} ${mo} ${now.getFullYear()}`;
+    ctx.textAlign = "right";
+    ctx.fillText(stamp, M + w0 - 38, y + 22);
+    ctx.textAlign = "left";
+    if (flagImg && flagImg.complete) {
+      const fw = flagAr >= 2 ? 34 : 30;
+      ctx.drawImage(flagImg, M + w0 - fw, y + 8, fw, fw / flagAr);
+    }
+  }
+
+  function drawShapes(ctx) {
+    for (const s of st.shapes) {
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      if (s.t === "rect") ctx.strokeRect(s.x, s.y, s.w, s.h);
+      else {
+        ctx.beginPath();
+        ctx.ellipse(s.x + s.w / 2, s.y + s.h / 2, Math.max(2, Math.abs(s.w) / 2), Math.max(2, Math.abs(s.h) / 2), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    if (st.drawing) {
+      const d = st.drawing;
+      ctx.strokeStyle = st.color;
+      ctx.lineWidth = 3;
+      if (d.t === "rect") ctx.strokeRect(d.x, d.y, d.w, d.h);
+      else {
+        ctx.beginPath();
+        ctx.ellipse(d.x + d.w / 2, d.y + d.h / 2, Math.max(2, Math.abs(d.w) / 2), Math.max(2, Math.abs(d.h) / 2), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawReport(ctx, L, mode) {
+    const H = totalH(L, mode);
+    ctx.fillStyle = PAPER;
+    ctx.fillRect(0, 0, W, H);
+    const w0 = W - M * 2;
+    let y = M;
+    drawMasthead(ctx, L, y);
+    y += headerH(L) + 18;
+    drawStrip(ctx, L, y, mode);
+    y += STRIP_H + 22;
+    if (mode === "evidence") y = drawProv(ctx, L, y, w0, mode) + 22;
+    y = drawBody(ctx, L, y, mode) + 22;
+    if (L.fulltext) y = drawFulltext(ctx, L, y) + 22;
+    if (mode !== "evidence") y = drawProv(ctx, L, y, w0, mode);
+    drawFooter(ctx, L, y + 16);
+  }
+
+  function render() {
+    const cv = $("report-canvas");
+    if (!st) return;
+    const H = totalH(st.layout, st.mode);
+    cv.width = W * st.zoom;
+    cv.height = H * st.zoom;
+    cv.style.width = cv.width + "px";
+    cv.style.height = cv.height + "px";
+    const ctx = cv.getContext("2d");
+    ctx.save();
+    ctx.scale(st.zoom, st.zoom);
+    drawReport(ctx, st.layout, st.mode);
+    drawShapes(ctx);
+    ctx.restore();
+    $("zoom-pct").textContent = Math.round(st.zoom * 100) + "%";
+  }
+
+  /* ---------- modal ---------- */
+
+  // [url, width/height aspect] per theme — the footer flag
+  function flagSpec() {
+    const t = document.documentElement.dataset.theme || "canada";
+    if (t === "liberal") return ["img/flag-liberal.png", 1086 / 724];
+    if (t === "cpc") return ["img/flag-cpc.png", 1086 / 724];
+    return ["img/flag.webp", 2];
+  }
+
+  function open(rec) {
+    st = {
+      rec,
+      layout: layoutRecord(rec),
+      mode: "balanced",
+      zoom: 0.8,
+      color: "#ffd400",
+      shapes: [],
+      drawing: null,
+    };
+    $("reportmodal").classList.remove("hidden");
+    document.querySelectorAll("#reportmodal [data-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mode === st.mode));
+    const [url, ar] = flagSpec();
+    if (!flagImg || flagUrl0 !== url) {
+      flagUrl0 = url;
+      flagAr = ar;
+      flagImg = new Image();
+      flagImg.onload = () => render();
+      flagImg.src = url;
+    }
+    render();
+  }
+
+  let flagUrl0 = null;
+  let flagAr = 2;
+  let flagImg = null;
+
+  function close() { $("reportmodal").classList.add("hidden"); st = null; }
+
+  function retheme() {
+    if (!st) return;
+    flagImg = null;
+    open(st.rec);
+  }
+
+  function copyText() {
+    const L = st.layout, r = st.rec;
+    const lines = [
+      "GOVERNMENT OF CANADA RECORD",
+      L.type,
+      L.title,
+    ];
+    if (L.subtitle) lines.push(L.subtitle);
+    lines.push(`${L.dateLine}   REF ${L.ref || "—"}`);
+    lines.push("");
+    L.stats.forEach((s) => lines.push(`${s[0]}: ${s[1]}`));
+    for (const sec of L.sections) {
+      lines.push("");
+      lines.push(sec.label);
+      for (const it of sec.items) lines.push(it.k ? `${it.k}: ${it.v}` : "• " + it.v);
+    }
+    if (L.fulltext) {
+      lines.push("");
+      lines.push(L.fulltext.label);
+      lines.push(L.fulltext.text.slice(0, 4000) + (L.fulltext.text.length > 4000 ? "…" : ""));
+    }
+    lines.push("");
+    lines.push("OFFICIAL PROVENANCE — LOCAL VERIFICATION");
+    provRows(r).forEach((p) => lines.push(`${p[0]}: ${p[1]}`));
+    lines.push("CanOpener — local, yours, searchable");
+    return lines.join("\n");
+  }
+
+  function wire() {
+    const cv = $("report-canvas");
+    let start = null;
+    cv.addEventListener("mousedown", (e) => {
+      if (!st) return;
+      start = { x: e.offsetX / st.zoom, y: e.offsetY / st.zoom };
+      st.drawing = { t: $("hl-shape").dataset.shape, x: start.x, y: start.y, w: 0, h: 0 };
+    });
+    cv.addEventListener("mousemove", (e) => {
+      if (!st || !st.drawing) return;
+      st.drawing.w = e.offsetX / st.zoom - start.x;
+      st.drawing.h = e.offsetY / st.zoom - start.y;
+      render();
+    });
+    const finish = () => {
+      if (!st || !st.drawing) return;
+      if (Math.abs(st.drawing.w) > 6 || Math.abs(st.drawing.h) > 6)
+        st.shapes.push({ ...st.drawing, color: st.color });
+      st.drawing = null;
+      render();
+    };
+    cv.addEventListener("mouseup", finish);
+    cv.addEventListener("mouseleave", finish);
+
+    $("hl-shape").addEventListener("click", function () {
+      this.dataset.shape = this.dataset.shape === "rect" ? "circle" : "rect";
+      this.textContent = this.dataset.shape === "rect" ? "Rectangle" : "Circle";
+    });
+    $("hl-color").addEventListener("input", (e) => { st.color = e.target.value; });
+    $("hl-undo").addEventListener("click", () => { if (st) { st.shapes.pop(); render(); } });
+    $("hl-clear").addEventListener("click", () => { if (st) { st.shapes = []; render(); } });
+
+    document.querySelectorAll("#reportmodal [data-mode]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (!st) return;
+        st.mode = b.dataset.mode;
+        document.querySelectorAll("#reportmodal [data-mode]").forEach((x) => x.classList.toggle("on", x === b));
+        render();
+      }));
+
+    $("zoom-in").addEventListener("click", () => { if (st) { st.zoom = Math.min(3, st.zoom + 0.15); render(); } });
+    $("zoom-out").addEventListener("click", () => { if (st) { st.zoom = Math.max(0.3, st.zoom - 0.15); render(); } });
+
+    $("report-copyimg").addEventListener("click", async () => {
+      if (!st) return;
+      try {
+        const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        toast("Report image copied to the clipboard");
+      } catch (e) {
+        toast("Clipboard image not available here — use Export PNG");
+      }
+    });
+    $("report-copytext").addEventListener("click", async () => {
+      if (!st) return;
+      try {
+        await navigator.clipboard.writeText(copyText());
+        toast("Report copied as text");
+      } catch (e) {
+        toast("Text copy blocked: " + e.message);
+      }
+    });
+    $("report-export").addEventListener("click", () => {
+      if (!st) return;
+      const a = document.createElement("a");
+      const ref = (st.rec.source_ref || st.rec.record_id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+      a.download = `canopener-report-${ref}.png`;
+      a.href = cv.toDataURL("image/png");
+      a.click();
+    });
+    $("report-close").addEventListener("click", close);
+    $("report-close2").addEventListener("click", close);
+  }
+
+  // toast is defined in app.js; fall back quietly
+  function toast(msg) {
+    if (window.toast) window.toast(msg);
+    else console.log(msg);
+  }
+
+  document.addEventListener("DOMContentLoaded", () => { wire(); });
+  window.Report = { open, close, retheme };
+})();

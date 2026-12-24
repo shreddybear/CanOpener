@@ -1,0 +1,1259 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import pathlib
+import threading
+import time
+from datetime import date, datetime
+
+from flask import Flask, Response, jsonify, request, send_from_directory
+
+from core import bundle as bundle_mod
+from core import db as dbmod
+from core import live as live_mod
+from core import retention
+from core import analysis
+from core import search
+from core import setup as setup_mod
+from core import pieces as pieces_mod
+from core import watch as watch_mod
+from connectors import registry
+
+LIVE_SECTIONS = list(live_mod.SECTIONS)
+
+QUEUED_SOURCES = []
+
+_LOCK = threading.Lock()
+_CON = {"con": None, "path": None}
+
+
+def get_db(db_path: str):
+    if _CON["con"] is None or _CON["path"] != db_path:
+        _CON["con"] = dbmod.open_db(db_path)
+        _CON["path"] = db_path
+    return _CON["con"]
+
+
+def _query(con, sql, params=()):
+    with _LOCK:
+        cur = con.execute(sql, list(params))
+        rows = cur.fetchall()
+        cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in rows]
+
+
+def _one(con, sql, params=()):
+    rows = _query(con, sql, params)
+    return rows[0] if rows else None
+
+
+def _ser(v):
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    return v
+
+
+def _norm(term: str) -> str:
+    return " ".join(term.strip().upper().split())
+
+
+def resolve_entity(con, name: str) -> list[str]:
+    n = _norm(name)
+    out = {n}
+    row = _one(con, "SELECT source_entity FROM merge_events WHERE target_entity = ? AND reverted_at IS NULL", [n])
+    if row:
+        out.add(row["source_entity"])
+    row = _one(con, "SELECT target_entity FROM merge_events WHERE source_entity = ? AND reverted_at IS NULL", [n])
+    if row:
+        out = {row["target_entity"]} | {a["source_entity"] for a in _query(con, "SELECT source_entity FROM merge_events WHERE target_entity = ? AND reverted_at IS NULL", [row["target_entity"]])}
+    return sorted(out)
+
+
+def dsl_from_args(args, limit: int = 50) -> dict:
+    def s(k):
+        v = args.get(k)
+        return v if v not in (None, "") else None
+
+    out = {
+        "q": s("q"),
+        "entity": s("entity"),
+        "source": s("source"),
+        "ref": s("ref"),
+        "order": s("order"),
+        "date_from": s("date_from"),
+        "date_to": s("date_to"),
+        "group": s("group"),
+        "party": s("party"),
+        "speaker": s("speaker"),
+        "limit": limit,
+    }
+    for k in ("min_amount", "max_amount"):
+        v = s(k)
+        if v is not None:
+            try:
+                out[k] = float(v)
+            except ValueError:
+                pass
+    return out
+
+
+SCHEDULE_INTERVALS = {
+    "hourly": "50 minutes",
+    "daily": "23 hours",
+    "weekly": "6 days 23 hours",
+}
+
+
+def _run_due_searches(db_path: str) -> None:
+    con = dbmod.open_db(db_path)
+    try:
+        due = con.execute(
+            """
+            SELECT search_id, name, dsl, schedule FROM saved_searches
+            WHERE schedule IN ('hourly', 'daily', 'weekly')
+              AND (last_run_at IS NULL
+                   OR last_run_at < now() - CASE schedule
+                       WHEN 'hourly' THEN INTERVAL '50 minutes'
+                       WHEN 'daily' THEN INTERVAL '23 hours'
+                       ELSE INTERVAL '6 days 23 hours' END)
+            """
+        ).fetchall()
+        for sid, name, dsl, sched in due:
+            d = json.loads(dsl) if dsl else {}
+            res = search.run_search(con, d, limit=5000)
+            ids = [r["record_id"] for r in res["rows"]]
+            if not ids:
+                con.execute("UPDATE saved_searches SET last_run_at = now() WHERE search_id = ?", [sid])
+                continue
+            import uuid
+
+            gid = "sched-" + uuid.uuid4().hex[:12]
+            day = time.strftime("%Y-%m-%d")
+            con.execute(
+                "INSERT INTO groups (group_id, name, definition, is_preset) VALUES (?,?,?,FALSE)",
+                [gid, f"{name} — scheduled {day}", json.dumps(d)],
+            )
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                in_list = ",".join("'" + i.replace("'", "") + "'" for i in chunk)
+                con.execute(
+                    f"INSERT INTO group_members (group_id, record_id) SELECT ?, record_id FROM records WHERE record_id IN ({in_list})",
+                    [gid],
+                )
+            con.execute("UPDATE saved_searches SET last_run_at = now() WHERE search_id = ?", [sid])
+            print(f"[scheduler] ran '{name}' ({sched}) — group of {len(ids)} records", flush=True)
+    except Exception as e:
+        print(f"[scheduler] {type(e).__name__}: {e}", flush=True)
+    finally:
+        con.close()
+
+
+def _scheduler_loop(db_path: str) -> None:
+    import time as _t
+
+    while True:
+        try:
+            _run_due_searches(db_path)
+        except Exception:
+            pass
+        _t.sleep(900)
+
+
+def _seed_sources(db_path: str) -> None:
+    con = dbmod.open_db(db_path)
+    con.execute(
+        """
+        INSERT INTO sources (source_id, display_name, source_class, live_url, license, tos_notes, status)
+        VALUES ('ati', 'Access to Information — completed requests (live portal)', 'B',
+                'https://search.open.canada.ca/ati/', 'Access to Information Act records (Canada)',
+                'Live lookups against the official ATI search portal; results are cached locally as on-demand fetches.', 'active')
+        ON CONFLICT (source_id) DO UPDATE SET
+          display_name = EXCLUDED.display_name,
+          source_class = EXCLUDED.source_class,
+          live_url = EXCLUDED.live_url
+        """
+    )
+    con.execute(
+        """
+        INSERT INTO sources (source_id, display_name, source_class, live_url, license, tos_notes, status)
+        VALUES ('corp', 'Federal corporate registry — Corporations Canada (live search)', 'B',
+                'https://ised-isde.canada.ca/cc/lgcy/fdrlCrpSrch.html?lang=eng',
+                'Corporations Canada public search (Government of Canada)',
+                'Live lookups against the official federal corporate registry by corporate name, '
+                'corporation number, or business number; results cached locally as on-demand fetches. '
+                'Covers federal incorporations only (not provincial/territorial or financial institutions).', 'active')
+        ON CONFLICT (source_id) DO UPDATE SET
+          display_name = EXCLUDED.display_name,
+          source_class = EXCLUDED.source_class,
+          live_url = EXCLUDED.live_url
+        """
+    )
+    for sec in ("grants", "travel", "contracts"):
+        con.execute(
+            "UPDATE sources SET source_class = 'A+B' WHERE source_id = ? AND source_class = 'A'",
+            [sec],
+        )
+    con.close()
+
+
+def create_app(db_path: str) -> Flask:
+    app = Flask(__name__, static_folder="static", static_url_path="")
+    con = dbmod.open_db(db_path)
+    try:
+        con.execute("ALTER TABLE saved_searches ADD COLUMN last_run_at TIMESTAMP WITH TIME ZONE")
+    except Exception:
+        pass
+    con.close()
+    _seed_sources(db_path)
+    threading.Thread(target=_scheduler_loop, args=(db_path,), daemon=True).start()
+
+    @app.route("/")
+    def index():
+        return send_from_directory(app.static_folder, "index.html")
+
+    @app.route("/api/health")
+    def health():
+        con = get_db(db_path)
+        total = _one(con, "SELECT COUNT(*) AS n FROM records")["n"]
+        return {"ok": True, "records": total, "sources": len(registry.list_sources())}
+
+    @app.route("/api/sources")
+    def api_sources():
+        con = get_db(db_path)
+        rows = _query(
+            con,
+            """
+            SELECT s.source_id,
+                   ANY_VALUE(s.display_name) AS display_name,
+                   ANY_VALUE(s.source_class) AS source_class,
+                   ANY_VALUE(s.live_url) AS live_url,
+                   ANY_VALUE(s.mirror_url) AS mirror_url,
+                   ANY_VALUE(s.license) AS license,
+                   ANY_VALUE(s.tos_notes) AS tos_notes,
+                   ANY_VALUE(s.last_ingest_at) AS last_ingest_at,
+                   ANY_VALUE(s.status) AS status,
+                   COUNT(r.record_id) AS live_count,
+                   MIN(r.record_date) AS min_date,
+                   MAX(r.record_date) AS max_date
+            FROM sources s
+            LEFT JOIN records r ON r.source_id = s.source_id
+            GROUP BY s.source_id
+            ORDER BY s.source_id
+            """,
+        )
+        for r in rows:
+            for k in ("min_date", "max_date", "last_ingest_at"):
+                r[k] = _ser(r[k])
+        known = {s.SPEC.source_id: s.SPEC for s in registry.REGISTRY.values()}
+        for r in rows:
+            spec = known.get(r["source_id"])
+            r["fetch_note"] = spec.tos_notes if spec else None
+            r["live"] = r["source_id"] in LIVE_SECTIONS
+            if r["source_id"] in LIVE_SECTIONS:
+                r["live_home"] = live_mod.SECTIONS[r["source_id"]]["home"]
+                r["live_name"] = live_mod.SECTIONS[r["source_id"]]["title"]
+        live_counts = _query(con, "SELECT source_id, COUNT(*) AS n FROM records WHERE fetch_method='on_demand' GROUP BY source_id")
+        lc = {r["source_id"]: r["n"] for r in live_counts}
+        from core import updates as updates_mod
+
+        for r in rows:
+            r["live_cached"] = lc.get(r["source_id"], 0)
+            r["updatable"] = r["source_id"] in updates_mod.UPDATABLE
+        return jsonify({"sources": rows, "queued": QUEUED_SOURCES})
+
+    def run_search_with_expansion(dsl: dict, limit: int) -> dict:
+        con = get_db(db_path)
+        ent = dsl.get("entity")
+        if ent:
+            related = resolve_entity(con, ent)
+            if len(related) > 1:
+                dsl["entity"] = ",".join(related)
+        with _LOCK:
+            return search.run_search(con, dsl, limit=limit)
+
+    @app.route("/api/search")
+    def api_search():
+        limit = min(int(request.args.get("limit", 50)), 500)
+        res = run_search_with_expansion(dsl_from_args(request.args, limit), limit)
+        for row in res["rows"]:
+            row["record_date"] = _ser(row["record_date"])
+            row["capture_date"] = _ser(row["capture_date"])
+            row["amount"] = float(row["amount"]) if row.get("amount") is not None else None
+        return jsonify(res)
+
+    @app.route("/api/record/<rid>")
+    def api_record(rid):
+        con = get_db(db_path)
+        r = _one(con, "SELECT * FROM records WHERE record_id = ?", [rid])
+        if not r:
+            return jsonify({"error": "not found"}), 404
+        for k in ("record_date", "capture_date", "snapshot_at"):
+            r[k] = _ser(r[k])
+        r["amount"] = float(r["amount"]) if r.get("amount") is not None else None
+        try:
+            r["extra"] = json.loads(r["extra"]) if r.get("extra") else {}
+        except json.JSONDecodeError:
+            r["extra"] = {}
+        r["mentions"] = _query(
+            con,
+            "SELECT entity_norm, entity_raw, entity_type, role FROM entity_mentions WHERE record_id = ? ORDER BY role",
+            [rid],
+        )
+        r["purged"] = bool(_one(con, "SELECT COUNT(*) AS n FROM purge_marks WHERE record_id = ?", [rid])["n"])
+        return jsonify(r)
+
+    @app.route("/api/live/<section>", methods=["POST"])
+    def api_live(section):
+        if section not in LIVE_SECTIONS:
+            return jsonify({"error": f"no live search for '{section}'"}), 400
+        d = request.get_json(force=True)
+        if not d.get("consent"):
+            return jsonify({"error": "consent required to fetch live"}), 400
+        q = (d.get("query") or "").strip()
+        if not q:
+            return jsonify({"error": "query required"}), 400
+        con = get_db(db_path)
+        try:
+            cards = live_mod.live_search(section, q)
+        except Exception as e:
+            return jsonify({"error": f"live fetch failed: {e}"}), 502
+        retention.seed_live_retention_policy(con)
+        rows_out = []
+        inserted = 0
+        started = con.execute("SELECT now()").fetchone()[0]
+        with _LOCK:
+            for c in cards:
+                rid = "live-" + section + "-" + hashlib.sha256(
+                    (section + "|" + c["record_id"]).encode()
+                ).hexdigest()[:20]
+                exists = con.execute("SELECT 1 FROM records WHERE record_id = ?", [rid]).fetchone()
+                if not exists:
+                    con.execute(
+                        """
+                        INSERT INTO records
+                        (record_id, source_id, source_ref, source_url, record_date, capture_date,
+                         fetch_method, content_hash, title, amount, currency, keep_flag, extra)
+                        VALUES (?,?,?,?,?, now(), 'on_demand', ?, ?, ?, 'CAD', FALSE, ?)
+                        """,
+                        [
+                            rid,
+                            section,
+                            c["record_id"],
+                            c["url"],
+                            c["date"],
+                            hashlib.sha256((section + "|" + c["record_id"] + "|" + c["title"]).encode()).hexdigest(),
+                            c["title"] or "(untitled)",
+                            c["amount"],
+                            json.dumps(c["fields"]),
+                        ],
+                    )
+                    for norm, raw, role in live_mod.entities_for(section, c):
+                        con.execute(
+                            "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
+                            [rid, norm, raw, "org" if role in ("supplier", "institution", "recipient", "program", "corporation") else "person", role],
+                        )
+                    inserted += 1
+                rows_out.append(
+                    {
+                        "record_id": rid,
+                        "source_id": section,
+                        "title": c["title"],
+                        "record_date": c["date"],
+                        "amount": c["amount"],
+                        "currency": "CAD",
+                        "fetch_method": "on_demand",
+                        "source_url": c["url"],
+                        "entities": ", ".join(
+                            f"{raw} [{role}]" for _, raw, role in live_mod.entities_for(section, c)
+                        ),
+                    }
+                )
+        con.execute(
+            "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = 'ati') WHERE source_id = 'ati'"
+        )
+        watch_res = None
+        with _LOCK:
+            try:
+                watch_res = watch_mod.scan_all(con, since=str(started))
+            except Exception as we:
+                watch_res = {"error": str(we)}
+        return jsonify(
+            {
+                "fetched": len(cards),
+                "cached": inserted,
+                "query": q,
+                "section": section,
+                "rows": rows_out,
+                "watch_hits": watch_res.get("new_hits") if isinstance(watch_res, dict) else 0,
+            }
+        )
+
+    @app.route("/api/update/<source_id>", methods=["POST"])
+    def api_update(source_id):
+        import pathlib
+
+        from core import updates
+
+        fn = updates.UPDATABLE.get(source_id)
+        if not fn:
+            return jsonify({"error": f"no update path for {source_id} (updatable: {', '.join(updates.UPDATABLE)})"}), 404
+        try:
+            con = dbmod.open_db(db_path)
+        except Exception as e:
+            return jsonify({"error": f"cannot open a second database connection: {e}"}), 500
+        try:
+            base = pathlib.Path(db_path).parent / "cache"
+            started = con.execute("SELECT now()").fetchone()[0]
+            r = fn(base, con, print=lambda m: print(f"[update] {m}", flush=True))
+            # real-time watch detection: any fresh record that hits an active watch
+            with _LOCK:
+                try:
+                    wres = watch_mod.scan_all(con, since=str(started))
+                    if wres.get("new_hits"):
+                        r["watch_hits"] = wres
+                except Exception as we:
+                    r["watch_error"] = str(we)
+            return jsonify(r)
+        except Exception as e:
+            print(f"[update] {source_id} failed: {type(e).__name__}: {e}", flush=True)
+            return jsonify({"error": f"{type(e).__name__}: {e}"}), 502
+        finally:
+            con.close()
+
+    @app.route("/api/entity/<path:norm>")
+    def api_entity(norm):
+        rec_limit = min(max(int(request.args.get("limit", 50)), 1), 500)
+        con = get_db(db_path)
+        q_norm = _norm(norm)
+        norms = resolve_entity(con, q_norm)
+        if len(norms) == 1 and not _one(con, "SELECT 1 FROM entity_mentions WHERE entity_norm = ? LIMIT 1", [norms[0]]):
+            return jsonify({"error": "unknown entity"}), 404
+        ph = ",".join("?" * len(norms))
+        stats = _one(
+            con,
+            f"""
+            SELECT COUNT(DISTINCT r.record_id) AS n,
+                   COALESCE(SUM(r.amount), 0) AS amt,
+                   MIN(r.record_date) AS dmin,
+                   MAX(r.record_date) AS dmax,
+                   string_agg(DISTINCT r.source_id, ', ') AS sources
+            FROM records r
+            JOIN entity_mentions em ON em.record_id = r.record_id
+            WHERE em.entity_norm IN ({ph})
+            """,
+            norms,
+        )
+        variants = _query(
+            con,
+            f"SELECT entity_norm, MIN(entity_raw) AS entity_raw, COUNT(DISTINCT record_id) AS n FROM entity_mentions WHERE entity_norm IN ({ph}) GROUP BY entity_norm ORDER BY n DESC",
+            norms,
+        )
+        merges = _query(
+            con,
+            f"SELECT merge_id, source_entity, target_entity, reverted_at FROM merge_events WHERE source_entity IN ({ph}) OR target_entity IN ({ph})",
+            norms + norms,
+        )
+        for m in merges:
+            m["reverted_at"] = _ser(m["reverted_at"])
+        top = []
+        if stats["n"] <= 5000:
+            co = _query(
+                con,
+                f"""
+                SELECT em2.entity_norm, MIN(em2.entity_raw) AS entity_raw, COUNT(DISTINCT em2.record_id) AS n
+                FROM entity_mentions em
+                JOIN entity_mentions em2 ON em2.record_id = em.record_id
+                WHERE em.entity_norm IN ({ph}) AND em2.entity_norm NOT IN ({ph})
+                GROUP BY em2.entity_norm
+                ORDER BY n DESC
+                LIMIT 20
+                """,
+                norms + norms,
+            )
+        else:
+            co = []
+        top_rows = _query(
+            con,
+            f"""
+            SELECT r.record_id, r.source_id, r.title, r.record_date, r.amount, r.currency,
+                   r.capture_date, r.fetch_method, r.source_url,
+                   (SELECT string_agg(em2.entity_raw || ' [' || COALESCE(em2.role, '') || ']', ', ')
+                    FROM entity_mentions em2 WHERE em2.record_id = r.record_id LIMIT 8) AS entities
+            FROM records r
+            JOIN entity_mentions em ON em.record_id = r.record_id
+            WHERE em.entity_norm IN ({ph})
+            ORDER BY r.record_date DESC NULLS LAST, r.record_id
+            LIMIT ?
+            """,
+            norms + [rec_limit],
+        )
+        for row in top_rows:
+            row["record_date"] = _ser(row["record_date"])
+            row["capture_date"] = _ser(row["capture_date"])
+            row["amount"] = float(row["amount"]) if row.get("amount") is not None else None
+        return jsonify(
+            {
+                "name": q_norm,
+                "norms": norms,
+                "stats": {
+                    "records": stats["n"],
+                    "amount": float(stats["amt"] or 0),
+                    "from": _ser(stats["dmin"]),
+                    "to": _ser(stats["dmax"]),
+                    "sources": stats["sources"],
+                },
+                "variants": variants,
+                "merges": merges,
+                "cooccurring": co,
+                "records": top_rows,
+            }
+        )
+
+    @app.route("/api/export")
+    def api_export():
+        limit = min(int(request.args.get("limit", 50000)), 200000)
+        res = run_search_with_expansion(dsl_from_args(request.args, limit), limit)
+        csv_text = search.to_csv(res)
+        return Response(
+            csv_text,
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=canopener-export.csv"},
+        )
+
+    @app.route("/api/policies", methods=["GET"])
+    def api_policies():
+        con = get_db(db_path)
+        rows = _query(
+            con,
+            "SELECT policy_id, scope, scope_ref, rule, value, armed, created_at FROM policies ORDER BY created_at",
+        )
+        for r in rows:
+            if isinstance(r.get("created_at"), datetime):
+                r["created_at"] = r["created_at"].isoformat()
+        return jsonify(rows)
+
+    @app.route("/api/policies", methods=["POST"])
+    def api_policies_add():
+        d = request.get_json(force=True)
+        con = get_db(db_path)
+        scope = d.get("scope", "global")
+        if scope not in ("global", "source", "search", "group", "entity"):
+            return jsonify({"error": "bad scope"}), 400
+        rule = d.get("rule", "keep_all")
+        if rule not in ("keep_all", "years_from_record", "days_from_capture", "one_shot"):
+            return jsonify({"error": "bad rule"}), 400
+        value = d.get("value")
+        if rule in ("years_from_record", "days_from_capture") and not value:
+            return jsonify({"error": "value required for this rule"}), 400
+        pid = retention.add_policy(
+            con, scope, rule, value=int(value) if value else None,
+            scope_ref=d.get("scope_ref"), armed=bool(d.get("armed", True)),
+        )
+        return jsonify({"policy_id": pid})
+
+    @app.route("/api/policies/<pid>", methods=["DELETE"])
+    def api_policies_delete(pid):
+        con = get_db(db_path)
+        with _LOCK:
+            con.execute("DELETE FROM policies WHERE policy_id = ?", [pid])
+        return jsonify({"ok": True})
+
+    @app.route("/api/policies/<pid>/armed", methods=["POST"])
+    def api_policies_arm(pid):
+        d = request.get_json(force=True)
+        con = get_db(db_path)
+        with _LOCK:
+            con.execute("UPDATE policies SET armed = ? WHERE policy_id = ?", [bool(d.get("armed", True)), pid])
+        return jsonify({"ok": True})
+
+    @app.route("/api/retention/preview")
+    def api_preview():
+        con = get_db(db_path)
+        with _LOCK:
+            res = retention.dry_run(con)
+        pol = res["policy"]
+        marks = _one(con, "SELECT COUNT(*) AS n FROM purge_marks")["n"]
+        return {"policy": pol, **res, "marks": marks}
+
+    @app.route("/api/retention/mark", methods=["POST"])
+    def api_mark():
+        con = get_db(db_path)
+        with _LOCK:
+            n = retention.mark(con)
+        return {"marked_total": n}
+
+    @app.route("/api/retention/unmark", methods=["POST"])
+    def api_unmark():
+        d = request.get_json(silent=True) or {}
+        con = get_db(db_path)
+        with _LOCK:
+            n = retention.unmark(con, d.get("policy_id"))
+        return {"remaining_marks": n}
+
+    @app.route("/api/retention/purge", methods=["POST"])
+    def api_purge():
+        d = request.get_json(silent=True) or {}
+        grace = int(d.get("grace_seconds", retention.DEFAULT_GRACE_SECONDS))
+        con = get_db(db_path)
+        with _LOCK:
+            n = retention.purge(con, grace)
+        return {"remaining_marks": n}
+
+    @app.route("/api/records/<rid>/keep", methods=["POST"])
+    def api_keep(rid):
+        d = request.get_json(force=True)
+        con = get_db(db_path)
+        with _LOCK:
+            retention.set_keep_flag(con, rid, bool(d.get("keep", True)))
+        return {"ok": True}
+
+    @app.route("/api/groups", methods=["GET"])
+    def api_groups():
+        con = get_db(db_path)
+        rows = _query(
+            con,
+            """
+            SELECT g.group_id, g.name, g.definition, g.is_preset, g.created_at,
+                   (SELECT COUNT(*) FROM group_members m WHERE m.group_id = g.group_id) AS members
+            FROM groups g ORDER BY g.created_at DESC
+            """,
+        )
+        for r in rows:
+            r["definition"] = json.loads(r["definition"]) if r.get("definition") else {}
+            r["created_at"] = _ser(r["created_at"])
+        return jsonify(rows)
+
+    def create_group(name: str, dsl: dict, is_preset: bool) -> dict:
+        con = get_db(db_path)
+        gid = retention.new_id("grp")
+        res = search.run_search(con, dsl, limit=200000)
+        with _LOCK:
+            con.execute(
+                "INSERT INTO groups (group_id, name, definition, is_preset) VALUES (?,?,?,?)",
+                [gid, name, json.dumps(dsl), is_preset],
+            )
+            if res["rows"]:
+                con.execute(
+                    "INSERT INTO group_members (group_id, record_id) SELECT ?, record_id FROM records WHERE record_id IN ({})".format(
+                        ",".join(f"'{r['record_id']}'" for r in res["rows"][:200000])
+                    ),
+                    [gid],
+                )
+        return {"group_id": gid, "members": len(res["rows"])}
+
+    @app.route("/api/groups", methods=["POST"])
+    def api_groups_add():
+        d = request.get_json(force=True)
+        name = (d.get("name") or "Untitled group").strip()
+        dsl = d.get("dsl") or {}
+        return jsonify(create_group(name, dsl, bool(d.get("is_preset", False))))
+
+    @app.route("/api/groups/<gid>", methods=["DELETE"])
+    def api_groups_delete(gid):
+        con = get_db(db_path)
+        with _LOCK:
+            con.execute("DELETE FROM group_members WHERE group_id = ?", [gid])
+            con.execute("DELETE FROM groups WHERE group_id = ?", [gid])
+        return {"ok": True}
+
+    @app.route("/api/groups/<gid>/search")
+    def api_group_search(gid):
+        con = get_db(db_path)
+        g = _one(con, "SELECT definition FROM groups WHERE group_id = ?", [gid])
+        if not g:
+            return jsonify({"error": "not found"}), 404
+        limit = min(int(request.args.get("limit", 50)), 500)
+        dsl = {**(json.loads(g["definition"]) if g["definition"] else {}), "group": gid, "limit": limit}
+        with _LOCK:
+            res = search.run_search(con, dsl, limit=limit)
+        for row in res["rows"]:
+            row["record_date"] = _ser(row["record_date"])
+            row["amount"] = float(row["amount"]) if row.get("amount") is not None else None
+        return jsonify(res)
+
+    @app.route("/api/presets/suggest", methods=["POST"])
+    def api_presets():
+        d = request.get_json(force=True)
+        cur = d.get("dsl") or {}
+        ents = d.get("entities") or []
+        suggestions = []
+        if cur.get("entity"):
+            e = cur["entity"]
+            suggestions.append({"name": f"{e} — everything, all sources", "dsl": {"entity": e}})
+            if ents:
+                suggestions.append({"name": f"{e} — only these records", "dsl": cur})
+        if cur.get("source") and (cur.get("date_from") or cur.get("date_to")):
+            sf, st = cur.get("date_from") or "…", cur.get("date_to") or "…"
+            suggestions.append({"name": f"{cur['source']} between {sf} and {st}", "dsl": {k: cur[k] for k in ("source", "date_from", "date_to") if cur.get(k)}})
+        if cur.get("min_amount"):
+            suggestions.append({"name": f"High value — amount ≥ {cur['min_amount']:,.0f}", "dsl": {k: cur[k] for k in ("min_amount", "source", "q") if cur.get(k)}})
+        if not suggestions:
+            name = f"Search: {cur.get('q') or cur.get('entity') or 'all records'}"
+            suggestions.append({"name": name, "dsl": {k: cur[k] for k in cur if cur.get(k) and k != "limit"}})
+        return jsonify(suggestions)
+
+    @app.route("/api/suggestions")
+    def api_suggestions():
+        con = get_db(db_path)
+        out = []
+        cross = _query(
+            con,
+            """
+            SELECT em.entity_norm, MIN(em.entity_raw) AS raw,
+                   COUNT(DISTINCT r.source_id) AS nsrc, COUNT(DISTINCT r.record_id) AS nrec
+            FROM entity_mentions em
+            JOIN records r ON r.record_id = em.record_id
+            GROUP BY em.entity_norm
+            HAVING COUNT(DISTINCT r.source_id) >= 2 AND COUNT(DISTINCT r.record_id) >= 5
+            ORDER BY nsrc DESC, nrec DESC
+            LIMIT 12
+            """,
+        )
+        for r in cross:
+            out.append(
+                {
+                    "kind": "cross-source",
+                    "flag": "FLAG",
+                    "label": f"{r['raw']} appears in {r['nsrc']} sources ({r['nrec']:,} records)",
+                    "entity": r["entity_norm"],
+                    "dsl": {"entity": r["entity_norm"]},
+                }
+            )
+        hv = _query(
+            con,
+            """
+            SELECT COUNT(*) AS n, MIN(record_date) AS dmin, MAX(record_date) AS dmax
+            FROM records
+            WHERE amount >= 500000 AND record_date >= (CURRENT_DATE - INTERVAL '90 days')
+            """,
+        )[0]
+        if hv["n"]:
+            out.append(
+                {
+                    "kind": "high-value",
+                    "flag": "FLAG",
+                    "label": f"{hv['n']:,} records ≥ $500k in the last 90 days ({hv['dmin']} → {hv['dmax']})",
+                    "dsl": {"min_amount": 500000, "date_from": str(hv["dmin"])},
+                }
+            )
+        sup = _query(
+            con,
+            """
+            SELECT em.entity_norm, MIN(em.entity_raw) AS raw, SUM(r.amount) AS total, COUNT(DISTINCT r.record_id) AS n
+            FROM entity_mentions em
+            JOIN records r ON r.record_id = em.record_id
+            WHERE r.source_id = 'contracts' AND em.role = 'supplier'
+              AND r.record_date >= (CURRENT_DATE - INTERVAL '365 days')
+            GROUP BY em.entity_norm
+            ORDER BY total DESC
+            LIMIT 5
+            """,
+        )
+        for r in sup:
+            if r["total"]:
+                out.append(
+                    {
+                        "kind": "top-supplier",
+                        "flag": "FLAG",
+                        "label": f"{r['raw']} — ${r['total']:,.0f} in contracts over 12 months ({r['n']} records)",
+                        "entity": r["entity_norm"],
+                        "dsl": {"source": "contracts", "entity": r["entity_norm"]},
+                    }
+                )
+        live_n = _one(con, "SELECT COUNT(*) AS n FROM records WHERE fetch_method = 'on_demand'")["n"]
+        if live_n:
+            out.append(
+                {
+                    "kind": "live-retention",
+                    "flag": "RETENTION",
+                    "label": f"{live_n:,} live-fetched records are cached — one-shot retention removes them 30 days after capture unless you flag them Keep",
+                    "dsl": None,
+                }
+            )
+        return jsonify(out)
+
+    @app.route("/api/saved_searches", methods=["GET"])
+    def api_saved():
+        con = get_db(db_path)
+        rows = _query(con, "SELECT search_id, name, dsl, schedule, last_run_at, created_at FROM saved_searches ORDER BY created_at DESC")
+        for r in rows:
+            r["dsl"] = json.loads(r["dsl"]) if r.get("dsl") else {}
+            r["created_at"] = _ser(r["created_at"])
+            r["last_run_at"] = _ser(r["last_run_at"])
+        return jsonify(rows)
+
+    @app.route("/api/saved_searches", methods=["POST"])
+    def api_saved_add():
+        d = request.get_json(force=True)
+        con = get_db(db_path)
+        sid = retention.new_id("ss")
+        name = (d.get("name") or "Untitled search").strip()
+        dsl = d.get("dsl") or {}
+        with _LOCK:
+            con.execute(
+                "INSERT INTO saved_searches (search_id, name, dsl, schedule) VALUES (?,?,?,?)",
+                [sid, name, json.dumps({k: v for k, v in dsl.items() if v is not None and k != "limit"}), d.get("schedule", "never") or "never"],
+            )
+        return {"search_id": sid}
+
+    @app.route("/api/saved_searches/<sid>", methods=["DELETE"])
+    def api_saved_delete(sid):
+        con = get_db(db_path)
+        with _LOCK:
+            con.execute("DELETE FROM saved_searches WHERE search_id = ?", [sid])
+        return {"ok": True}
+
+    @app.route("/api/watch", methods=["GET"])
+    def api_watch():
+        con = get_db(db_path)
+        return jsonify({"watches": watch_mod.list_watches(con), "hits": watch_mod.recent_hits(con, 100)})
+
+    @app.route("/api/watch", methods=["POST"])
+    def api_watch_add():
+        d = request.get_json(force=True)
+        name = (d.get("name") or "").strip()
+        if not name:
+            return jsonify({"error": "name required"}), 400
+        con = get_db(db_path)
+        with _LOCK:
+            w = watch_mod.add_watch(con, name, d.get("type", "keyword"), d.get("notes", ""))
+        return jsonify(w)
+
+    @app.route("/api/watch/<wid>", methods=["DELETE"])
+    def api_watch_delete(wid):
+        con = get_db(db_path)
+        with _LOCK:
+            watch_mod.remove_watch(con, wid)
+        return {"ok": True}
+
+    @app.route("/api/watch/<wid>/active", methods=["POST"])
+    def api_watch_active(wid):
+        d = request.get_json(force=True) or {}
+        con = get_db(db_path)
+        with _LOCK:
+            watch_mod.set_active(con, wid, bool(d.get("active", True)))
+        return {"ok": True}
+
+    @app.route("/api/watch/scan", methods=["POST"])
+    def api_watch_scan():
+        d = request.get_json(silent=True) or {}
+        since = d.get("since")  # ISO date; None = full scan
+        con = get_db(db_path)
+        with _LOCK:
+            res = watch_mod.scan_all(con, since=since)
+        return jsonify(res)
+
+    @app.route("/api/analysis")
+    def api_analysis():
+        lim = min(int(request.args.get("limit", 40) or 40), 200)
+        con = get_db(db_path)
+        try:
+            return jsonify(
+                {
+                    "lobbyist_donor_xref": analysis.lobbyist_donor_xref(con, lim),
+                    "duplicate_donors": analysis.duplicate_donors(con, lim),
+                    "name_variant_donors": analysis.name_variant_donors(con, lim),
+                    "anomalies": analysis.anomalies(con, lim),
+                }
+            )
+        except Exception as e:
+            return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+
+    @app.route("/api/entity_candidates")
+    def api_candidates():
+        q = (request.args.get("q") or "").strip()
+        if not q:
+            return jsonify([])
+        tokens = _norm(q).split()
+        last = tokens[-1]
+        first = " ".join(tokens[:-1])
+        exact = " ".join(tokens)
+        con = get_db(db_path)
+        rows = _query(
+            con,
+            """
+            SELECT em.entity_norm,
+                   MIN(em.entity_raw) AS entity_raw,
+                   em.entity_type,
+                   COUNT(DISTINCT em.record_id) AS n,
+                   string_agg(DISTINCT r.source_id, ', ') AS sources
+            FROM entity_mentions em
+            JOIN records r ON r.record_id = em.record_id
+            WHERE em.entity_norm = ?
+               OR em.entity_norm ILIKE '%' || ?
+               OR (? <> '' AND em.entity_norm ILIKE ? || ' %')
+            GROUP BY em.entity_norm, em.entity_raw, em.entity_type
+            ORDER BY n DESC
+            LIMIT 1500
+            """,
+            [exact, last, first, first],
+        )
+
+        def relates(a: str, b: str) -> bool:
+            if not a or not b:
+                return True
+            a, b = a.upper(), b.upper()
+            return a.startswith(b) or b.startswith(a)
+
+        cands = []
+        seen = set()
+        for r in rows:
+            if r["entity_norm"] in seen:
+                continue
+            parts = r["entity_norm"].split()
+            c_last = parts[-1]
+            c_first = " ".join(parts[:-1])
+            rel = None
+            if c_last == last and relates(c_first, first):
+                rel = "same last name" if not first else ("same person, different spelling" if c_first == first else "first-name match")
+            elif first and c_first == first and relates(c_last, last):
+                rel = "first-name abbreviation"
+            elif first and c_last == last and c_first == first:
+                rel = "exact match"
+            if not rel:
+                continue
+            r["match"] = rel
+            cands.append(r)
+            seen.add(r["entity_norm"])
+            if len(cands) >= 25:
+                break
+        if first:
+            short = _query(
+                con,
+                """
+                SELECT em.entity_norm,
+                       MIN(em.entity_raw) AS entity_raw,
+                       em.entity_type,
+                       COUNT(DISTINCT em.record_id) AS n,
+                       string_agg(DISTINCT r.source_id, ', ') AS sources
+                FROM entity_mentions em
+                JOIN records r ON r.record_id = em.record_id
+                WHERE em.entity_norm IN (?, ?)
+                GROUP BY em.entity_norm, em.entity_raw, em.entity_type
+                """,
+                [first + " " + last[0], first + " " + last[:2]],
+            )
+            for r in short:
+                if r["entity_norm"] in seen:
+                    continue
+                r["match"] = "first-name abbreviation"
+                cands.append(r)
+                seen.add(r["entity_norm"])
+        if cands and exact in {c["entity_norm"] for c in cands}:
+            cands.sort(key=lambda c: (c["entity_norm"] != exact, -c["n"]))
+        return jsonify(cands)
+
+    @app.route("/api/merges")
+    def api_merges():
+        con = get_db(db_path)
+        rows = _query(
+            con,
+            """
+            SELECT m.*,
+                   (SELECT COUNT(*) FROM records r JOIN entity_mentions em ON em.record_id = r.record_id WHERE em.entity_norm = m.source_entity) AS alias_hits,
+                   (SELECT COUNT(*) FROM records r JOIN entity_mentions em ON em.record_id = r.record_id WHERE em.entity_norm = m.target_entity) AS target_hits
+            FROM merge_events m
+            ORDER BY m.created_at DESC
+            """,
+        )
+        for r in rows:
+            for k in ("created_at", "reverted_at"):
+                r[k] = _ser(r[k])
+        return jsonify(rows)
+
+    @app.route("/api/entities/merge", methods=["POST"])
+    def api_merge():
+        d = request.get_json(force=True)
+        src = _norm(d.get("source") or "")
+        tgt = _norm(d.get("target") or "")
+        if not src or not tgt or src == tgt:
+            return jsonify({"error": "source and target must differ"}), 400
+        con = get_db(db_path)
+        mid = retention.new_id("mg")
+        with _LOCK:
+            con.execute(
+                "INSERT INTO merge_events (merge_id, target_entity, source_entity, reason, evidence) VALUES (?,?,?,?,?)",
+                [mid, tgt, src, d.get("reason", "manual"), d.get("evidence", "")],
+            )
+        return {"merge_id": mid}
+
+    @app.route("/api/entities/unmerge", methods=["POST"])
+    def api_unmerge():
+        d = request.get_json(force=True) or {}
+        con = get_db(db_path)
+        with _LOCK:
+            con.execute("UPDATE merge_events SET reverted_at = now() WHERE merge_id = ?", [d.get("merge_id")])
+        return {"ok": True}
+
+    # ---- onboarding (first run) ----
+
+    def _reset_db_conn() -> None:
+        with _LOCK:
+            if _CON["con"] is not None:
+                try:
+                    _CON["con"].close()
+                except Exception:
+                    pass
+                _CON["con"] = None
+
+    @app.route("/api/onboarding")
+    def api_onboarding():
+        con = get_db(db_path)
+        n = _one(con, "SELECT COUNT(*) AS n FROM records")["n"]
+        sources = []
+        for sid, m in setup_mod.MANIFEST.items():
+            if m.get("needs_key"):
+                continue
+            cls = registry.REGISTRY.get(sid)
+            sources.append(
+                {"id": sid, "name": cls.SPEC.display_name if cls else sid,
+                 "note": m["note"], "long": bool(m.get("long"))}
+            )
+        return jsonify(
+            {
+                "records": n,
+                "bundle": {
+                    "tag": bundle_mod.BUNDLE_TAG,
+                    "name": bundle_mod.PARTS[0][: -len(".part1")],
+                    "size": bundle_mod.TOTAL_SIZE,
+                    "uncompressed": bundle_mod.UNCOMPRESSED_SIZE,
+                    "records": bundle_mod.BUNDLE_RECORDS,
+                    "sources": bundle_mod.BUNDLE_SOURCES,
+                    "release_url": bundle_mod.RELEASE_URL,
+                },
+                "packs": setup_mod.STARTER_PACKS,
+                "sources": sources,
+            }
+        )
+
+    @app.route("/api/bundle/status")
+    def api_bundle_status():
+        return jsonify(bundle_mod.get_status())
+
+    @app.route("/api/bundle/install", methods=["POST"])
+    def api_bundle_install():
+        con = get_db(db_path)
+        n = _one(con, "SELECT COUNT(*) AS n FROM records")["n"]
+        if n > 0:
+            return jsonify(
+                {
+                    "error": (
+                        f"the database already has {n:,} records — the bundle would replace them, "
+                        "along with your watchlists, saved searches and groups. Not done."
+                    )
+                }
+            ), 409
+        st = bundle_mod.start_install(db_path, _reset_db_conn)
+        if st["state"] == "error":
+            return jsonify(st), 500
+        return jsonify(st)
+
+    # ---- in-app setup (pick your sources) ----
+    _SETUP = {
+        "state": "idle", "index": 0, "total": 0, "source": None, "phase": None,
+        "percent": 0, "message": "", "done": [], "failed": [],
+        "started_at": None, "finished_at": None,
+    }
+    _SETUP_LOCK = threading.RLock()
+    _SETUP_THREAD: dict[str, threading.Thread | None] = {"t": None}
+
+    def _setup_set(**kw) -> None:
+        with _SETUP_LOCK:
+            _SETUP.update(kw)
+            if "phase" in kw and kw["phase"] is not None:
+                _SETUP["state"] = "running"
+            t = _SETUP["total"] or 1
+            if _SETUP["state"] == "done":
+                frac = 1.0
+            elif _SETUP["state"] == "running":
+                frac = (_SETUP["index"] + (0.5 if _SETUP["phase"] == "ingesting" else 0.0)) / t
+            else:
+                frac = 0.0
+            _SETUP["percent"] = round(frac * 100)
+
+    def _setup_status() -> dict:
+        with _SETUP_LOCK:
+            return json.loads(json.dumps(_SETUP))
+
+    def _setup_job(sources: list[str]) -> None:
+        cache_root = pathlib.Path(db_path).parent / "cache"
+        con = dbmod.open_db(db_path)
+        try:
+            for i, s in enumerate(sources):
+                m = setup_mod.MANIFEST[s]
+                _setup_set(index=i, source=s, phase="downloading", message=f"Downloading {s}…")
+                try:
+                    dest = m["fetch"](cache_root / s, print=lambda msg: _setup_set(message=str(msg)))
+                    _setup_set(phase="ingesting", message=f"Ingesting {s} into the database…")
+                    connector = registry.REGISTRY[s](str(dest))
+                    stats = connector.ingest(con)
+                    with _SETUP_LOCK:
+                        done = _SETUP["done"] + [{"id": s, "records": stats["records_ingested"]}]
+                    _setup_set(done=done, message=f"{s}: {stats['records_ingested']:,} records ingested")
+                except Exception as e:
+                    with _SETUP_LOCK:
+                        failed = _SETUP["failed"] + [{"id": s, "error": f"{type(e).__name__}: {e}"}]
+                    _setup_set(failed=failed, message=f"{s} failed — continuing with the rest")
+                    print(f"[setup] {s} failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            con.close()
+        _setup_set(state="done", phase=None, message="Setup finished", finished_at=time.time())
+
+    @app.route("/api/setup/start", methods=["POST"])
+    def api_setup_start():
+        d = request.get_json(silent=True) or {}
+        sources = [s for s in (d.get("sources") or []) if s in setup_mod.MANIFEST]
+        if not sources:
+            return jsonify({"error": "no valid sources"}), 400
+        with _SETUP_LOCK:
+            if _SETUP_THREAD["t"] is not None and _SETUP_THREAD["t"].is_alive():
+                return jsonify(_setup_status()), 409
+            _SETUP.update(
+                state="running", index=0, total=len(sources), source=None, phase="downloading",
+                percent=0, message=f"Starting {len(sources)} source(s)…", done=[], failed=[],
+                started_at=time.time(), finished_at=None,
+            )
+            _SETUP_THREAD["t"] = threading.Thread(target=_setup_job, args=(sources,), daemon=True)
+            _SETUP_THREAD["t"].start()
+        return jsonify(_setup_status())
+
+    @app.route("/api/setup/status")
+    def api_setup_status():
+        return jsonify(_setup_status())
+
+    # ---- Data screen (per-source mode: prebuilt / official / live) ----
+
+    _DATA = {
+        "state": "idle", "index": 0, "total": 0, "source": None, "phase": None,
+        "percent": 0, "bytes_done": 0, "bytes_total": 0, "message": "",
+        "done": [], "failed": [], "records": 0,
+        "started_at": None, "finished_at": None,
+    }
+    _DATA_LOCK = threading.RLock()
+    _DATA_THREAD: dict[str, threading.Thread | None] = {"t": None}
+
+    def _data_set(**kw) -> None:
+        with _DATA_LOCK:
+            _DATA.update(kw)
+            if "phase" in kw and kw["phase"] is not None:
+                _DATA["state"] = "running"
+            t = _DATA["total"] or 1
+            if _DATA["state"] == "done":
+                frac = 1.0
+            elif _DATA["state"] == "running":
+                ph = _DATA["phase"]
+                if ph == "downloading" and _DATA["bytes_total"]:
+                    intra = 0.85 * (_DATA["bytes_done"] / _DATA["bytes_total"])
+                elif ph in ("verifying", "ingesting"):
+                    intra = 0.9
+                elif ph == "fetching":
+                    intra = 0.5
+                else:
+                    intra = 0.0
+                frac = min(1.0, (_DATA["index"] + intra) / t)
+            else:
+                frac = 0.0
+            _DATA["percent"] = round(frac * 100)
+
+    def _data_status() -> dict:
+        with _DATA_LOCK:
+            return json.loads(json.dumps(_DATA))
+
+    def _data_job(jobs: list[tuple[str, str]]) -> None:
+        official_cache = pathlib.Path(db_path).parent / "cache"
+        pieces_cache = official_cache / "pieces"
+        con = dbmod.open_db(db_path)
+        try:
+            for i, (sid, mode) in enumerate(jobs):
+                _data_set(index=i, source=sid, phase="starting", bytes_done=0, bytes_total=0,
+                          message=f"Starting {sid}…")
+                try:
+                    if mode == "prebuilt":
+                        def prog(done, total, msg):
+                            _data_set(bytes_done=done, bytes_total=total, phase="downloading", message=msg)
+
+                        raw = pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
+                        _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
+                        n = pieces_mod.ingest_piece(con, raw, sid)
+                    else:  # official
+                        m = setup_mod.MANIFEST[sid]
+
+                        def fprint(msg):
+                            _data_set(phase="fetching", message=str(msg))
+
+                        dest = m["fetch"](official_cache / sid, print=fprint)
+                        _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
+                        connector = registry.REGISTRY[sid](str(dest))
+                        n = connector.ingest(con)["records_ingested"]
+                    with _DATA_LOCK:
+                        done = _DATA["done"] + [{"id": sid, "records": n}]
+                        recs = _DATA["records"] + n
+                    _data_set(done=done, records=recs, message=f"{sid}: {n:,} records installed")
+                except Exception as e:
+                    with _DATA_LOCK:
+                        failed = _DATA["failed"] + [{"id": sid, "error": f"{type(e).__name__}: {e}"}]
+                    _data_set(failed=failed, message=f"{sid} failed — continuing with the rest")
+                    print(f"[data] {sid} failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            con.close()
+        _data_set(state="done", phase=None, message="Data install finished", finished_at=time.time())
+
+    @app.route("/api/data")
+    def api_data():
+        con = get_db(db_path)
+        total = _one(con, "SELECT COUNT(*) AS n FROM records")["n"]
+        local_counts = {r["source_id"]: r["n"] for r in _query(con, "SELECT source_id, COUNT(*) AS n FROM records GROUP BY source_id")}
+        known = {s.SPEC.source_id: s.SPEC for s in registry.REGISTRY.values()}
+        corp_name = "Federal corporate registry — Corporations Canada (live search)"
+        ordered = [s for s in setup_mod.DATA_SOURCE_ORDER if s in pieces_mod.PIECES]
+        ordered += [s for s in pieces_mod.PIECES if s not in ordered]  # safety: any new piece
+        sources = []
+        for sid in ordered:
+            spec = known.get(sid)
+            m = setup_mod.MANIFEST.get(sid)
+            meta = pieces_mod.piece_meta(sid)
+            sources.append(
+                {
+                    "id": sid,
+                    "name": spec.display_name if spec else (corp_name if sid == "corp" else sid),
+                    "note": m["note"] if m else "Prebuilt set only",
+                    "prebuilt": {"records": meta["records"], "size": meta["size"]},
+                    "official": bool(m and m["fetch"] and not m.get("needs_key")),
+                    "long": bool(m.get("long")) if m else False,
+                    "live": sid in LIVE_SECTIONS,
+                    "local_records": local_counts.get(sid, 0),
+                }
+            )
+        return jsonify({"records": total, "sources": sources, "presets": setup_mod.DATA_PRESETS})
+
+    @app.route("/api/data/install", methods=["POST"])
+    def api_data_install():
+        d = request.get_json(silent=True) or {}
+        modes = d.get("modes") or {}
+        jobs = []
+        for sid, mode in modes.items():
+            if mode == "prebuilt" and sid in pieces_mod.PIECES:
+                jobs.append((sid, "prebuilt"))
+            elif mode == "official" and sid in setup_mod.MANIFEST:
+                jobs.append((sid, "official"))
+        # "live" (and anything unknown) needs no download — nothing to do.
+        if not jobs:
+            return jsonify({"ok": True, "jobs": 0})
+        with _DATA_LOCK:
+            if _DATA_THREAD["t"] is not None and _DATA_THREAD["t"].is_alive():
+                return jsonify(_data_status()), 409
+            _DATA.update(
+                state="running", index=0, total=len(jobs), source=None, phase="starting",
+                percent=0, bytes_done=0, bytes_total=0, message=f"Starting {len(jobs)} source(s)…",
+                done=[], failed=[], records=0, started_at=time.time(), finished_at=None,
+            )
+            _DATA_THREAD["t"] = threading.Thread(target=_data_job, args=(jobs,), daemon=True)
+            _DATA_THREAD["t"].start()
+        return jsonify(_data_status())
+
+    @app.route("/api/data/status")
+    def api_data_status():
+        return jsonify(_data_status())
+
+    return app

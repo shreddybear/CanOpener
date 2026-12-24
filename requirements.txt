@@ -1,0 +1,4 @@
+duckdb==2.0.1
+flask>=3.0
+pandas>=2.0
+zstandard>=0.22

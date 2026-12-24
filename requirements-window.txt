@@ -1,0 +1,6 @@
+# desktop window — Linux backend (pywebview + Qt WebEngine)
+# macOS / Windows: just `pip install pywebview` (system webview backends)
+pywebview
+qtpy
+PyQt6
+PyQt6-WebEngine
