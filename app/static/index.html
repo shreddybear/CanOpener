@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CanOpener</title>
+<link rel="icon" href="img/favicon.ico">
+<link rel="apple-touch-icon" href="img/logo-512.png">
+  <script>
+    (function () {
+      var t = new URLSearchParams(location.search).get("theme");
+      if (!t) t = localStorage.getItem("canopener.theme");
+      document.documentElement.dataset.theme = t || "canada";
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <img src="img/logo-48.png" alt="" class="logo">
+  <div class="brand">CAN<span>OPENER</span></div>
+  <div class="tag">Canadian federal records — local, yours, searchable</div>
+  <select id="theme" title="Theme" style="margin-left:auto">
+    <option value="canada">Plain Canadian</option>
+    <option value="cpc">CPC</option>
+    <option value="liberal">Liberal — elbows up</option>
+  </select>
+  <button id="btn-console" title="toggle the console (progress log)">Console</button>
+</header>
+
+<nav id="tabs">
+  <button data-tab="search" class="active">Search</button>
+  <button data-tab="sources">Sources</button>
+  <button data-tab="retention">Retention</button>
+  <button data-tab="groups">Groups</button>
+  <button data-tab="entities">Entities</button>
+  <button data-tab="saved">Saved</button>
+  <button data-tab="watch">Watch</button>
+  <button data-tab="xref" title="Cross-reference & anomaly analysis over the indexed records">X-Ref</button>
+</nav>
+
+<main>
+  <!-- SEARCH -->
+  <section id="tab-search" class="tab active">
+    <div class="filters">
+      <input id="f-q" placeholder="Keyword — find records that mention this" size="28">
+      <input id="f-entity" placeholder="Entity — person or org (find records that involve them)" size="30">
+      <div class="srcpick">
+        <button id="f-source-btn">Sources: All</button>
+        <div class="flyout hidden" id="f-source-fly"></div>
+      </div>
+      <input id="f-from" type="date" title="From date">
+      <input id="f-to" type="date" title="To date">
+      <input id="f-min" type="number" placeholder="Min amount" size="9">
+      <input id="f-max" type="number" placeholder="Max amount" size="9">
+      <input id="f-ref" placeholder="Reference no." size="11" title="Match the record's government reference number (e.g. 702055)">
+      <select id="f-party" title="Hansard — filter by the speaker's party">
+        <option value="">Party: All</option>
+        <option value="Liberal">Liberal</option>
+        <option value="Conservative">Conservative</option>
+        <option value="NDP">NDP</option>
+        <option value="Bloc Quebecois">Bloc Quebecois</option>
+        <option value="Green">Green</option>
+        <option value="Independent">Independent</option>
+        <option value="Reform">Reform</option>
+        <option value="Quebec solidaire">Quebec solidaire</option>
+      </select>
+      <input id="f-speaker" placeholder="Speaker — Hansard speaker name" size="16" title="Hansard — only speaking turns by this person">
+      <select id="f-order" title="Sort results">
+        <option value="date_desc">Newest first</option>
+        <option value="date_asc">Oldest first</option>
+        <option value="amount_desc">Largest amount first</option>
+        <option value="amount_asc">Smallest amount first</option>
+      </select>
+      <select id="f-group" title="Restrict to group"></select>
+      <button id="btn-search" class="primary">Search</button>
+      <button id="btn-live" title="Fetch live from the official portal (consent-gated, cached locally, one-shot retention)">Search live portal</button>
+      <button id="btn-csv" title="Export current results to CSV">CSV</button>
+      <button id="btn-save" title="Save this search">Save</button>
+      <button id="btn-preset" title="Suggest a group from this search">Group</button>
+      <button id="btn-help" title="How search works" style="border-radius:50%;width:28px;height:28px;padding:0">?</button>
+      <label class="autolive" title="Automatically live-search sources that have no local data"><input type="checkbox" id="f-autolive" checked> auto-live</label>
+    </div>
+    <div id="search-help" class="panel hidden">
+      <div><b>How the two search fields work</b></div>
+      <div class="kv" style="margin-top:10px">
+        <span class="k">Keyword</span><span class="v">Full-text: finds records that <b>mention</b> the word anywhere in their title or details. Example: <b>"scandium"</b> finds the contract to store it, grants describing it, a lobbying subject line about it — in every source at once.</span>
+        <span class="k">Entity</span><span class="v">People & organizations <b>extracted from</b> records. Finds records that <b>involve</b> them, even when the name is buried in a field. Spelling variants and merges resolve automatically: search <b>"Barton C"</b> → also finds <b>"Barton Catherine"</b>. Example: <b>"Telesat Corporation"</b> → everything Telesat lobbied, was granted, contracted, and was travelled about.</span>
+        <span class="k">Both together</span><span class="v">Combine them: entity <b>"Telesat"</b> + keyword <b>"defence"</b> = Telesat records that also mention defence. Add amount, dates, source, or a group to narrow further.</span>
+        <span class="k">Reference no.</span><span class="v">Match the government's own <b>reference number</b> on a record (e.g. <b>702055</b> for a lobbying filing, <b>T-2026-P04-00018</b> for a trip). You only need part of it.</span>
+        <span class="k">Sort</span><span class="v">Newest / oldest first, or by amount, largest / smallest first. Totals recompute with every search.</span>
+      </div>
+      <div class="dim" style="font-size:12.5px;margin-top:8px">Every row is clickable — open the record report for full detail + provenance. Every entity name in a result is clickable — open its dossier (all their records across sources, totals, who they appear with).</div>
+    </div>
+    <div id="totals" class="totals"></div>
+    <div class="tblwrap"><table class="grid" id="results">
+      <thead><tr><th>Date</th><th>Source</th><th>Amount</th><th>Title</th><th>Entities</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
+  <!-- SOURCES -->
+  <section id="tab-sources" class="tab">
+    <h2>Coverage</h2>
+    <div class="row" style="margin-bottom:10px">
+      <button id="btn-data" class="primary" title="Choose how you get each source — prebuilt, official, or live">Data setup</button>
+      <span class="dim" style="font-size:12.5px">Change which sources are local (downloaded) vs live, and add more.</span>
+    </div>
+    <div class="tblwrap"><table class="grid" id="src-table">
+      <thead><tr><th>Source</th><th>Class</th><th>Records</th><th>Coverage</th><th>Last ingest</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <div id="src-detail" class="srcdetail"></div>
+    <h3 id="src-queued-h" style="display:none">Coming to local (roadmap)</h3>
+    <div id="src-queued"></div>
+  </section>
+
+  <!-- RETENTION -->
+  <section id="tab-retention" class="tab">
+    <h2>Retention</h2>
+    <p class="hint">Everything is kept by default. Policies are layered: the most specific armed policy (entity &gt; search &gt; group &gt; source &gt; global) decides what <em>would</em> be removed. Nothing is deleted until you Mark, then Purge after the grace period. Records flagged <b>keep</b> are never removed.</p>
+    <div id="ret-preview" class="panel"></div>
+    <div class="row">
+      <button id="btn-preview" class="primary">Dry-run preview</button>
+      <button id="btn-mark" class="danger">Mark for deletion</button>
+      <button id="btn-unmark">Clear marks</button>
+      <input id="grace-h" type="number" value="24" min="0" max="720" title="Grace period in hours"> <span>h grace →</span>
+      <button id="btn-purge" class="danger">Purge marked (after grace)</button>
+    </div>
+    <h3>Policies</h3>
+    <div class="tblwrap"><table class="grid" id="pol-table">
+      <thead><tr><th>Scope</th><th>Applies to</th><th>Rule</th><th>Value</th><th>Armed</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <h3>Add policy</h3>
+    <div class="row">
+      <select id="pol-scope">
+        <option value="global">global — all records</option>
+        <option value="source">source — one source</option>
+        <option value="group">group — one group</option>
+        <option value="entity">entity — one entity</option>
+      </select>
+      <input id="pol-ref" placeholder="source id / group id / entity name" size="30">
+      <select id="pol-rule">
+        <option value="keep_all">keep everything</option>
+        <option value="years_from_record">older than N years (from record date)</option>
+        <option value="days_from_capture">older than N days (from capture date)</option>
+        <option value="one_shot">one-shot fetches only (after 1 day)</option>
+      </select>
+      <input id="pol-value" type="number" placeholder="N (years / days)" size="6">
+      <label><input type="checkbox" id="pol-armed" checked> armed</label>
+      <button id="btn-pol-add" class="primary">Add policy</button>
+    </div>
+  </section>
+
+  <!-- GROUPS -->
+  <section id="tab-groups" class="tab">
+    <h2>Groups</h2>
+    <p class="hint">A group is a named set of records captured from a search. Presets are suggested automatically from your searches (e.g. “everything about Telesat, all sources”).</p>
+    <h3 style="margin-top:8px">Discovered for you</h3>
+    <div id="sugg-list"></div>
+    <h3>Create from current search</h3>
+    <div class="row">
+      <input id="grp-name" placeholder="New group name" size="34">
+      <button id="btn-grp-add" class="primary">Create from current search</button>
+    </div>
+    <div class="tblwrap"><table class="grid" id="grp-table">
+      <thead><tr><th>Name</th><th>Type</th><th>Members</th><th>Created</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
+  <!-- ENTITIES -->
+  <section id="tab-entities" class="tab">
+    <h2>Entities</h2>
+    <p class="hint">The same person or org appears under many spellings across sources. Find variants, merge them (every merge is recorded and reversible — “ungroup”), then search by one name and get everything.</p>
+    <div class="row">
+      <input id="ent-q" placeholder="e.g. BARTON CATHERINE" size="30">
+      <button id="btn-ent-find" class="primary">Find variants</button>
+    </div>
+    <div id="ent-cands" class="tblwrap"></div>
+    <h3>Active merges</h3>
+    <div class="tblwrap"><table class="grid" id="merge-table">
+      <thead><tr><th>Canonical (target)</th><th>Merged in (source)</th><th>Alias hits</th><th>Target hits</th><th>Reason</th><th>Created</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
+  <!-- SAVED -->
+  <section id="tab-saved" class="tab">
+    <h2>Saved searches</h2>
+    <div class="row">
+      <input id="save-name" placeholder="Name for current search" size="34">
+      <select id="save-schedule" title="Run this search in the background on a schedule — results appear as scheduled groups">
+        <option value="never">no schedule</option>
+        <option value="hourly">hourly</option>
+        <option value="daily">daily</option>
+        <option value="weekly">weekly</option>
+      </select>
+      <button id="btn-save-cur" class="primary">Save current search</button>
+    </div>
+    <p class="hint" style="margin-top:8px">Scheduled searches run in the background (checked every 15 min) and each run is captured as a group named “&lt;name&gt; — scheduled &lt;date&gt;”, visible in the Groups tab.</p>
+    <div class="tblwrap"><table class="grid" id="saved-table">
+      <thead><tr><th>Name</th><th>Definition</th><th>Schedule</th><th>Last run</th><th>Created</th><th></th></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
+  <section id="tab-watch" class="tab">
+    <h2>Watchlist</h2>
+    <p class="hint">Flag a name, company, lobbyist, or keyword. CanOpener scans every record (and every fresh record after each update or live fetch) and raises a flag when it pops up — real-time investigation catching.</p>
+    <div class="row">
+      <input id="watch-name" placeholder="e.g. Telesat, Dominic Barton, Brookfield" size="36">
+      <select id="watch-type" title="What kind of thing you're watching">
+        <option value="keyword">keyword / phrase</option>
+        <option value="person">person</option>
+        <option value="company">company</option>
+        <option value="lobbyist">lobbyist</option>
+      </select>
+      <input id="watch-notes" placeholder="notes (optional)" size="24">
+      <button id="btn-watch-add" class="primary">Add to watchlist</button>
+      <button id="btn-watch-scan" title="Re-scan all records against the active watchlist now">Re-scan now</button>
+    </div>
+    <h3 style="margin-top:18px">Active watches</h3>
+    <div class="tblwrap"><table class="grid" id="watch-table">
+      <thead><tr><th>Watching</th><th>Type</th><th>Flags</th><th>Last hit</th><th>Active</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <h3 style="margin-top:18px">Recent flags</h3>
+    <div class="tblwrap"><table class="grid" id="watch-hits-table">
+      <thead><tr><th>Watch</th><th>Matched</th><th>Source</th><th>Date</th><th>Amount</th><th>Record</th><th>Link</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </section>
+
+  <section id="tab-xref" class="tab">
+    <h2>Cross-reference &amp; anomalies</h2>
+    <p class="hint">Pure analysis over the already-indexed elections + lobbying records — the “the tool began to catch anomalies” layer. No new data, just the cross-references.</p>
+    <div class="row"><button id="btn-xref-load" class="primary">Load analysis</button><span id="xref-status" class="dim"></span></div>
+
+    <h3 style="margin-top:18px">Lobbyist ↔ donor cross-reference <span class="dim">— people who both donated to candidates/parties AND lobbied (or are lobbying clients)</span></h3>
+    <div class="tblwrap"><table class="grid" id="xref-table">
+      <thead><tr><th>Name</th><th>Total donated</th><th>Donation records</th><th>Lobbying records</th></tr></thead>
+      <tbody><tr><td colspan="4" class="dim">Hit “Load analysis”.</td></tr></tbody>
+    </table></div>
+
+    <h3 style="margin-top:18px">Duplicate / coordinated donors <span class="dim">— same postal code + same amount, paid by several different names</span></h3>
+    <div class="tblwrap"><table class="grid" id="dupdon-table">
+      <thead><tr><th>Postal</th><th>Party</th><th>Amount</th><th># names</th><th>Names</th></tr></thead>
+      <tbody><tr><td colspan="5" class="dim">—</td></tr></tbody>
+    </table></div>
+
+    <h3 style="margin-top:18px">One donor, many addresses <span class="dim">— same contributor name from several postal codes</span></h3>
+    <div class="tblwrap"><table class="grid" id="namevar-table">
+      <thead><tr><th>Name</th><th># postals</th><th>Postals</th><th>Payments</th></tr></thead>
+      <tbody><tr><td colspan="4" class="dim">—</td></tr></tbody>
+    </table></div>
+
+    <h3 style="margin-top:18px">Anomalies</h3>
+    <h4 class="dim" style="margin:8px 0 4px">Contributions over the individual maximum ($1,750)</h4>
+    <div class="tblwrap"><table class="grid" id="anom-over-table">
+      <thead><tr><th>Donor</th><th>Amount</th><th>Party</th><th>Event</th><th>Date</th></tr></thead>
+      <tbody><tr><td colspan="5" class="dim">—</td></tr></tbody>
+    </table></div>
+    <h4 class="dim" style="margin:12px 0 4px">Identical unusual amounts across many distinct donors</h4>
+    <div class="tblwrap"><table class="grid" id="anom-pat-table">
+      <thead><tr><th>Amount</th><th>Distinct donors</th><th>Payments</th></tr></thead>
+      <tbody><tr><td colspan="3" class="dim">—</td></tr></tbody>
+    </table></div>
+  </section>
+</main>
+
+<!-- DATA (first run + permanent) -->
+<div id="onboard" class="hidden">
+  <div class="dm-wrap">
+    <div class="dm-head">
+      <div>
+        <h1>Data — choose how you get each source</h1>
+        <div class="dim" style="font-size:12.5px">Every source is in one of three states — pick one per source. How you search is set in the search itself.</div>
+      </div>
+      <div class="dm-counters">
+        <div class="dm-count local">Local<b id="dm-c-local">0</b></div>
+        <div class="dm-count">Live<b id="dm-c-live">0</b></div>
+        <div class="dm-count">Total<b id="dm-c-total">0</b></div>
+      </div>
+    </div>
+
+    <div class="dm-modes">
+      <div class="dm-mode">
+        <h3>Local · Prebuilt</h3>
+        <div class="desc">Download the set we prepared and publish with the app. It is what we believe to be a full set, fetched from the official sources and left <b>unmodified</b>. We can't guarantee completeness with certainty — but every record carries its provenance (the official URL it came from, how it was fetched, when), so you can trace any record back to the government file, and the release page publishes the checksum and record counts.</div>
+        <div class="ups"><span class="u">Up:</span> fastest way to the full data, verified, one click. &nbsp;<span class="d">Down:</span> dated to the release — official-side changes arrive when we publish a newer set.</div>
+      </div>
+      <div class="dm-mode">
+        <h3>Local · Official</h3>
+        <div class="desc">Fetched from the official government files, by the app.</div>
+        <div class="ups"><span class="u">Up:</span> always the freshest bytes — exactly what the official host has today. &nbsp;<span class="d">Down:</span> much slower; Hansard, committee evidence and CRTC take hours to days. Runs in the background, resumes if stopped.</div>
+      </div>
+      <div class="dm-mode">
+        <h3>Live</h3>
+        <div class="desc">Nothing to download; each search queries the official portal (with your OK) and caches the results locally.</div>
+        <div class="ups"><span class="u">Up:</span> you're searching in seconds, and it's always current. &nbsp;<span class="d">Down:</span> a search that hits several portals takes ages. And it's the limited path — some capabilities (better cross-source digging, on the roadmap) only work when the data is local. Results follow one-shot retention: auto-removed after 30 days unless you flag them Keep.</div>
+      </div>
+    </div>
+
+    <div class="dm-cols">
+      <div class="dm-side">
+        <h3>Local presets</h3>
+        <p class="hint">Pick a group to make those sources local (downloaded). Toggling off sends them back to Live.</p>
+        <div id="dm-presets"></div>
+      </div>
+      <div>
+        <div class="dm-master">
+          <span class="lbl">Set all to</span>
+          <button id="dm-set-prebuilt" class="primary">Prebuilt</button>
+          <button id="dm-set-official">Official</button>
+          <button id="dm-set-live">Live</button>
+          <input class="dm-filter" id="dm-filter" placeholder="Filter sources…">
+        </div>
+        <div class="dm-warn hidden" id="dm-warn"></div>
+        <div class="tblwrap">
+          <table class="dm-table">
+            <thead><tr><th>Source</th><th style="width:340px">Set this source to</th></tr></thead>
+            <tbody id="dm-rows"></tbody>
+          </table>
+        </div>
+        <div class="dm-startrow">
+          <button class="dm-start primary" id="dm-start">Start</button>
+          <button id="dm-later" title="Skip for now — you can return to this screen from the Sources tab">Later — start live only</button>
+        </div>
+        <div class="dm-progress hidden" id="dm-prog">
+          <div class="dm-bar"><div class="dm-fill" id="dm-fill"></div></div>
+          <div class="dim" id="dm-prog-msg"></div>
+        </div>
+        <div class="dm-foot"><b>Updates happen after the fact</b> — the Update button (Sources tab) refreshes your local sources from the latest official files, for the sources you chose, only when you say so.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<aside id="drawer" class="hidden"></aside>
+
+<div id="reportmodal" class="hidden">
+  <div class="reportwin">
+    <div class="cwin-head">
+      <span><b>Government record report</b> <span class="dim">— pumped out, shareable, yours</span></span>
+      <button id="report-close" title="close">✕</button>
+    </div>
+    <div class="cwin-tools">
+      <span class="tl">Highlight</span>
+      <button id="hl-shape" data-shape="rect">Rectangle</button>
+      <input type="color" id="hl-color" value="#ffd400" title="highlight color">
+      <button id="hl-undo">Undo</button>
+      <button id="hl-clear">Clear highlights</button>
+      <span class="sp"></span>
+      <button id="zoom-out" title="zoom out">−</button>
+      <span id="zoom-pct" class="mono">80%</span>
+      <button id="zoom-in" title="zoom in">+</button>
+    </div>
+    <div class="cwin-tools">
+      <span class="tl">Layout</span>
+      <button data-mode="balanced" class="on">Balanced</button>
+      <button data-mode="who">Who</button>
+      <button data-mode="money">Money</button>
+      <button data-mode="evidence">Evidence</button>
+      <span class="sp"></span>
+      <span class="dim" style="font-size:12px">Evidence shows the full local provenance chain for every record</span>
+    </div>
+    <div class="cwin-canvas"><canvas id="report-canvas"></canvas></div>
+    <div class="cwin-actions">
+      <button id="report-copyimg">Copy image</button>
+      <button id="report-copytext">Copy as text</button>
+      <button id="report-export" class="primary">Export PNG</button>
+      <button id="report-close2">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal" class="hidden"><div class="modal-box" id="modal-box"></div></div>
+<div id="toast"></div>
+
+<div id="console" class="hidden">
+  <div class="chead">
+    <b>Console</b>
+    <span class="dim" id="c-count"></span>
+    <span class="sp"></span>
+    <button id="c-clear">Clear</button>
+    <button id="c-close" title="close (reopen with Console in the header)">✕</button>
+  </div>
+  <div id="c-body"></div>
+</div>
+<button id="c-fab" class="hidden" title="open the console">▣</button>
+
+<script src="app.js"></script>
+<script src="report.js"></script>
+</body>
+</html>

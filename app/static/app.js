@@ -1,0 +1,1179 @@
+const $ = (id) => document.getElementById(id);
+const fmtMoney = (v) => v == null ? "" : new Intl.NumberFormat("en-CA", { maximumFractionDigits: 0 }).format(Math.round(v));
+const fmtDate = (v) => v ? String(v).slice(0, 10) : "";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* ---------- console ---------- */
+const CLOG_MAX = 300;
+let clogLines = [];
+
+function clog(msg, level = "info") {
+  const t = new Date().toLocaleTimeString("en-CA", { hour12: false });
+  clogLines.push({ t, msg, level });
+  if (clogLines.length > CLOG_MAX) clogLines = clogLines.slice(-CLOG_MAX);
+  if (!$("console").classList.contains("hidden")) {
+    const body = $("c-body");
+    const div = document.createElement("div");
+    div.className = "ln " + level;
+    div.innerHTML = `<span class="t">${t}</span>${esc(msg)}`;
+    body.appendChild(div);
+    while (body.children.length > CLOG_MAX) body.removeChild(body.firstChild);
+    body.scrollTop = body.scrollHeight;
+  }
+  $("c-count").textContent = clogLines.length + " events";
+}
+
+function renderConsole() {
+  const body = $("c-body");
+  body.innerHTML = clogLines.map((l) => `<div class="ln ${l.level}"><span class="t">${l.t}</span>${esc(l.msg)}</div>`).join("");
+  body.scrollTop = body.scrollHeight;
+  $("c-count").textContent = clogLines.length + " events";
+}
+
+function setConsole(open) {
+  $("console").classList.toggle("hidden", !open);
+  $("c-fab").classList.toggle("hidden", open);
+  if (open) renderConsole();
+}
+
+$("btn-console").addEventListener("click", () => setConsole($("console").classList.contains("hidden")));
+$("c-fab").addEventListener("click", () => setConsole(true));
+$("c-close").addEventListener("click", () => setConsole(false));
+$("c-clear").addEventListener("click", () => { clogLines = []; $("c-body").innerHTML = ""; $("c-count").textContent = ""; });
+
+let SOURCES = [];
+let GROUPS = [];
+let QUEUED = [];
+let SEL_SOURCES = new Set();
+let cur = { dsl: {}, totals: null, rows: [] };
+let LOCAL_RECORDS = 0;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (!r.ok) {
+    let msg = r.status;
+    try { msg = (await r.json()).error || msg; } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function modal(html) {
+  $("modal-box").innerHTML = html;
+  $("modal").classList.remove("hidden");
+}
+function closeModal() { $("modal").classList.add("hidden"); }
+$("modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
+
+/* ---------- tabs ---------- */
+$("tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tab]");
+  if (!b) return;
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.remove("active"));
+  b.classList.add("active");
+  document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+  $("tab-" + b.dataset.tab).classList.add("active");
+  if (b.dataset.tab === "retention") { loadPolicies(); loadPreview(); }
+  if (b.dataset.tab === "groups") { loadGroups(); loadSuggestions(); }
+  if (b.dataset.tab === "saved") loadSaved();
+  if (b.dataset.tab === "watch") loadWatch();
+  if (b.dataset.tab === "xref" && !XREF_LOADED) loadXRef();
+  if (b.dataset.tab === "entities") loadMerges();
+  if (b.dataset.tab === "sources") loadSources();
+});
+
+/* ---------- sources ---------- */
+function srcLabel(s) { return s.display_name.split("—")[0].trim(); }
+
+function renderSourceFlyout() {
+  const fly = $("f-source-fly");
+  fly.innerHTML = SOURCES.map((s) =>
+    `<label style="display:flex;gap:8px;margin:4px 0"><input type="checkbox" class="check srcchk" value="${esc(s.source_id)}" ${SEL_SOURCES.has(s.source_id) ? "checked" : ""}>
+    <span>${esc(srcLabel(s))}${s.live ? ' <span class="badge" style="color:var(--warn)">live</span>' : ""} <span class="dim">(${(s.live_count ?? 0).toLocaleString()})</span></span></label>`
+  ).join("") + `<div class="row" style="margin-top:8px">
+    <button id="src-all" style="font-size:12px">All</button>
+    <button id="src-none" style="font-size:12px">None</button>
+    <button id="src-save" style="font-size:12px">Save this set</button>
+  </div>`;
+  fly.querySelectorAll(".srcchk").forEach((c) => c.addEventListener("change", () => {
+    if (c.checked) SEL_SOURCES.add(c.value); else SEL_SOURCES.delete(c.value);
+    updateSrcBtn();
+  }));
+  $("src-all").onclick = () => { SEL_SOURCES = new Set(SOURCES.map((s) => s.source_id)); renderSourceFlyout(); updateSrcBtn(); };
+  $("src-none").onclick = () => { SEL_SOURCES.clear(); renderSourceFlyout(); updateSrcBtn(); };
+  $("src-save").onclick = async () => {
+    if (!SEL_SOURCES.size || SEL_SOURCES.size === SOURCES.length) { toast("Select a subset of sources first"); return; }
+    const name = prompt("Name this source set (appears in Saved):");
+    if (!name) return;
+    try {
+      await api("/api/saved_searches", { method: "POST", body: { name: name + " (source set)", dsl: { source: [...SEL_SOURCES].join(",") } } });
+      toast("Source set saved — find it in the Saved tab");
+    } catch (e) { toast("Save failed: " + e.message); }
+  };
+}
+
+function updateSrcBtn() {
+  $("f-source-btn").textContent = SEL_SOURCES.size === 0 || SEL_SOURCES.size === SOURCES.length
+    ? "Sources: All"
+    : "Sources: " + [...SEL_SOURCES].join(", ");
+}
+
+$("f-source-btn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("f-source-fly").classList.toggle("hidden");
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".srcpick")) $("f-source-fly").classList.add("hidden");
+});
+$("btn-help").addEventListener("click", () => $("search-help").classList.toggle("hidden"));
+
+async function loadSources() {
+  const data = await api("/api/sources");
+  SOURCES = data.sources;
+  QUEUED = data.queued || [];
+  renderSourceFlyout();
+  updateSrcBtn();
+  const tbody = document.querySelector("#src-table tbody");
+  tbody.innerHTML = SOURCES.map((s) => `
+    <tr class="clickable" data-src="${esc(s.source_id)}">
+      <td><b>${esc(s.display_name)}</b></td>
+      <td><span class="badge">class ${esc(s.source_class)}</span>${s.live ? ' <span class="badge" style="color:var(--warn)">live search</span>' : ""}</td>
+      <td class="amt">${(s.live_count ?? 0).toLocaleString()}${s.live_cached ? ` <span class="dim">(+${s.live_cached} live)</span>` : ""}</td>
+      <td class="mono dim">${fmtDate(s.min_date)} → ${fmtDate(s.max_date)}</td>
+      <td class="dim">${fmtDate(s.last_ingest_at)}</td>
+      <td class="dim">details →</td>
+    </tr>`).join("");
+  tbody.querySelectorAll("tr").forEach((tr) => tr.addEventListener("click", () => showSrcDetail(tr.dataset.src)));
+  $("src-queued-h").style.display = QUEUED.length ? "" : "none";
+  $("src-queued").innerHTML = QUEUED.map((q) => `
+    <div class="panel" style="margin-top:8px">
+      <div><b>${esc(q.name)}</b> <span class="badge">class ${esc(q.class)}</span></div>
+      <div class="dim" style="margin-top:4px;font-size:12.5px">${esc(q.status)}</div>
+    </div>`).join("");
+  const old = $("src-nodata");
+  if (old) old.remove();
+  if (LOCAL_RECORDS === 0) {
+    const hint = document.createElement("div");
+    hint.id = "src-nodata";
+    hint.className = "panel";
+    hint.style.margin = "0 0 12px";
+    hint.innerHTML = `<b>No local data yet.</b>
+      <span class="dim">Searches go live to the official portals, but local data makes them instant and unlimited. Get the full dataset or pick your sources —</span>
+      <button class="primary" style="margin-left:8px" id="src-nodata-go">Set up data</button>`;
+    $("tab-sources").prepend(hint);
+    $("src-nodata-go").addEventListener("click", () => showData().catch((e) => toast(e.message)));
+  }
+}
+
+function showSrcDetail(id) {
+  const s = SOURCES.find((x) => x.source_id === id);
+  if (!s) return;
+  $("src-detail").innerHTML = `
+    <div class="panel">
+      <div><b>${esc(s.display_name)}</b> &nbsp; <span class="badge">class ${esc(s.source_class)}</span></div>
+      <div class="kv" style="margin-top:12px">
+        <span class="k">Records local</span><span class="v mono">${(s.live_count ?? 0).toLocaleString()}</span>
+        <span class="k">Coverage</span><span class="v mono">${fmtDate(s.min_date)} → ${fmtDate(s.max_date)}</span>
+        <span class="k">Last ingest</span><span class="v mono">${fmtDate(s.last_ingest_at)}</span>
+        <span class="k">License</span><span class="v">${esc(s.license || "—")}</span>
+        <span class="k">Provenance</span><span class="v">${esc(s.fetch_note || "—")}</span>
+        <span class="k">Live URL</span><span class="v mono">${s.live_url ? `<a href="${esc(s.live_url)}" target="_blank" rel="noopener">${esc(s.live_url)}</a>` : "—"}</span>
+        ${s.mirror_url ? `<span class="k">Mirror used</span><span class="v mono"><a href="${esc(s.mirror_url)}" target="_blank" rel="noopener">${esc(s.mirror_url)}</a></span>` : ""}
+      </div>
+      ${s.updatable ? `
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+        <button class="btn" id="src-update-btn">Update from the latest official file</button>
+        <span class="dim" style="margin-left:10px;font-size:12.5px">
+          fetches the newest official export and appends only new records (a few minutes)
+        </span>
+        <div id="src-update-status" class="dim" style="margin-top:8px;font-size:12.5px"></div>
+      </div>` : ""}
+    </div>`;
+  const ub = $("src-update-btn");
+  if (ub) ub.addEventListener("click", async () => {
+    const st = $("src-update-status");
+    ub.disabled = true;
+    st.textContent = "Fetching the latest official file — this can take a few minutes…";
+    clog(`update ${s.source_id}: started`, "info");
+    try {
+      const r = await api("/api/update/" + s.source_id, { method: "POST" });
+      st.textContent = `Done: +${(r.new_records ?? 0).toLocaleString()} new records ` +
+        `(snapshot ${fmtDate(r.snapshot_at)}, via ${r.via === "live" ? "live host" : "archived official copy"})`;
+      clog(`update ${s.source_id}: +${r.new_records} new records`, "ok");
+      loadSources();
+    } catch (e) {
+      st.textContent = "Update failed: " + e.message;
+      clog(`update ${s.source_id}: failed (${e.message})`, "err");
+    }
+    ub.disabled = false;
+  });
+}
+
+/* ---------- search ---------- */
+function currentDsl() {
+  const get = (id) => $(id).value.trim();
+  const dsl = {
+    q: get("f-q") || null,
+    entity: get("f-entity") || null,
+    source: SEL_SOURCES.size ? [...SEL_SOURCES].join(",") : null,
+    ref: get("f-ref") || null,
+    order: get("f-order") || null,
+    date_from: get("f-from") || null,
+    date_to: get("f-to") || null,
+    min_amount: get("f-min") ? +get("f-min") : null,
+    max_amount: get("f-max") ? +get("f-max") : null,
+    group: get("f-group") || null,
+    party: get("f-party") || null,
+    speaker: get("f-speaker") || null,
+  };
+  return dsl;
+}
+
+async function doSearch() {
+  const dsl = currentDsl();
+  const qs = new URLSearchParams(Object.fromEntries(Object.entries(dsl).filter(([, v]) => v != null && v !== "")));
+  qs.set("limit", "100");
+  const t0 = performance.now();
+  let res;
+  try {
+    res = await api("/api/search?" + qs);
+  } catch (e) {
+    clog("local search failed: " + e.message, "err");
+    throw e;
+  }
+  clog(`local search: ${res.totals ? res.totals.records.toLocaleString() : res.rows.length} record(s) in ${Math.round(performance.now() - t0)} ms`, "ok");
+  cur = { dsl, ...res };
+  $("totals").innerHTML = res.totals
+    ? `<b>${res.totals.records.toLocaleString()}</b> record${res.totals.records === 1 ? "" : "s"} (local) · amount <b>$${fmtMoney(res.totals.amount)}</b> · showing ${res.rows.length} (newest first)`
+    : (res.rows.length ? `<b>${res.rows.length}</b> records` : "No matches — try the <b>other</b> field (keyword finds mentions, entity finds involved people/orgs), broaden the dates, or check the Sources tab for what's actually in your local data.");
+  renderRows(res.rows);
+
+  if ($("f-autolive").checked && (dsl.q || dsl.entity)) {
+    const missing = SOURCES.filter((s) =>
+      s.live && (s.live_count ?? 0) === 0 &&
+      (!SEL_SOURCES.size || SEL_SOURCES.has(s.source_id)));
+    if (missing.length) {
+      clog(`auto-live: ${missing.map((m) => m.source_id).join(", ")} have no local data — querying the official portal(s)…`, "warn");
+      const extra = [];
+      for (const s of missing) {
+        clog(`live: ${s.source_id}…`);
+        try {
+          const r = await api("/api/live/" + s.source_id, { method: "POST", body: { query: dsl.q || dsl.entity, consent: true } });
+          clog(`live: ${s.source_id} — ${r.fetched} results, ${r.cached} newly cached (one-shot retention: 30 d unless kept)`, "ok");
+          extra.push(...r.rows);
+        } catch (e) {
+          clog(`live: ${s.source_id} failed: ${e.message}`, "err");
+        }
+      }
+      if (extra.length) {
+        const seen = new Set(cur.rows.map((r) => r.record_id));
+        const merged = [...cur.rows, ...extra.filter((r) => !seen.has(r.record_id))];
+        renderRows(merged);
+        cur.rows = merged;
+        $("totals").innerHTML += ` · <b>${extra.length}</b> from live portal fetch`;
+      }
+    }
+  }
+}
+
+$("btn-search").addEventListener("click", () => doSearch().catch((e) => toast("Search failed: " + e.message)));
+$("btn-live").addEventListener("click", () => liveSearchFlow());
+
+async function liveSearchFlow() {
+  const srcId = SEL_SOURCES.size === 1 ? [...SEL_SOURCES][0] : null;
+  const q = ($("f-q").value.trim() || $("f-entity").value.trim());
+  if (!q) { toast("Type a keyword or entity first"); return; }
+  const sections = srcId ? [srcId] : ["grants", "travel", "contracts", "ati"];
+  const avail = sections.filter((s) => SOURCES.find((x) => x.source_id === s && x.live));
+  if (!avail.length) { toast("No live-searchable source selected"); return; }
+  const sec = avail.length === 1 ? avail[0] : await pickLiveSection(avail);
+  if (!sec) return;
+  const s = SOURCES.find((x) => x.source_id === sec);
+  modal(`<h3 style="margin-top:0">Live search — ${esc(s.live_name || sec)}</h3>
+    <p class="hint" style="margin-top:4px">This queries the <b>official government portal</b> now and caches up to ~30 results in your local database. Live fetches follow <b>one-shot retention</b>: they are removed automatically after 30 days unless you flag them <b>Keep</b> on the record report.</p>
+    <div class="kv"><span class="k">Query</span><span class="v">${esc(q)}</span></div>
+    <div class="row"><button class="primary" id="lv-go">Fetch live</button><button id="lv-no">Cancel</button></div>`);
+  $("lv-no").onclick = closeModal;
+  $("lv-go").onclick = async () => {
+    $("lv-go").disabled = true;
+    $("lv-go").textContent = "Fetching from portal…";
+    clog(`live: ${sec} — fetching from ${esc(s.live_name || "official portal")}…`);
+    try {
+      const r = await api("/api/live/" + sec, { method: "POST", body: { query: q, consent: true } });
+      clog(`live: ${sec} — ${r.fetched} results, ${r.cached} newly cached`, "ok");
+      closeModal();
+      if (!r.rows.length) { toast("No live results found"); return; }
+      renderRows(r.rows);
+      $("totals").innerHTML = `LIVE: <b>${r.fetched}</b> results from ${esc(s.live_name || sec)} · ${r.cached} newly cached (one-shot retention: auto-removed in 30 d unless kept)`;
+      cur.rows = r.rows;
+    } catch (e) {
+      clog(`live: ${sec} failed: ${e.message}`, "err");
+      closeModal();
+      toast("Live fetch failed: " + e.message);
+    }
+  };
+}
+
+function pickLiveSection(avail) {
+  return new Promise((resolve) => {
+    modal(`<h3 style="margin-top:0">Search which portal live?</h3>
+      ${avail.map((a, i) => {
+        const s = SOURCES.find((x) => x.source_id === a);
+        return `<div class="row"><label><input type="radio" name="lsec" value="${esc(a)}"> ${esc(s.live_name || a)}${s.live_count ? "" : " (no local data)"}</label></div>`;
+      }).join("")}
+      <div class="row" style="margin-top:14px"><button class="primary" id="ls-go">OK</button><button id="ls-no">Cancel</button></div>`);
+    $("ls-no").onclick = () => { closeModal(); resolve(null); };
+    $("ls-go").onclick = () => {
+      const v = document.querySelector("input[name=lsec]:checked")?.value;
+      closeModal();
+      resolve(v || null);
+    };
+  });
+}
+
+function entCell(ents) {
+  if (!ents) return "";
+  return ents.split(", ").map((e) => {
+    const i = e.lastIndexOf(" [");
+    const nm = i > 0 ? e.slice(0, i) : e;
+    const role = i > 0 ? e.slice(i + 2, -1) : "";
+    return `<span class="entlink" data-ent="${esc(nm)}">${esc(nm)}${role ? ` <span class="dim">[${esc(role)}]</span>` : ""}</span>`;
+  }).join(" ");
+}
+
+function contractBase(ref) {
+  if (!ref) return "";
+  const am = String(ref).match(/^(.*\/)\d+\//);
+  return am ? am[1].slice(0, -1) : String(ref);
+}
+
+function renderRows(rows) {
+  const tbody = document.querySelector("#results tbody");
+  // group consecutive contract rows by base contract to clump amendments
+  const clumps = new Map();
+  rows.forEach((r) => {
+    if (r.source_id === "contracts" && r.source_ref) {
+      const base = contractBase(r.source_ref);
+      clumps.set(base, (clumps.get(base) || 0) + 1);
+    }
+  });
+  const html = [];
+  let lastBase = null;
+  for (const r of rows) {
+    const base = r.source_id === "contracts" && r.source_ref ? contractBase(r.source_ref) : null;
+    if (base && clumps.get(base) > 1 && base !== lastBase) {
+      lastBase = base;
+      html.push(
+        `<tr class="clump-head"><td colspan="5">
+          <span class="badge" style="background:var(--panel2);color:var(--txt)">CONTRACT ${esc(base)}</span>
+          <span class="dim" style="font-size:12px;margin-left:8px">${clumps.get(base)} linked records (amendments) — total <b>$${fmtMoney(rows.filter((x) => x.source_id === "contracts" && contractBase(x.source_ref) === base).reduce((s, x) => s + (x.amount || 0), 0))}</b></span>
+        </td></tr>`
+      );
+    } else {
+      lastBase = base;
+    }
+    html.push(`
+    <tr class="clickable${base && clumps.get(base) > 1 ? " clump-row" : ""}" data-id="${esc(r.record_id)}">
+      <td class="mono dim">${fmtDate(r.record_date)}</td>
+      <td>${r.fetch_method === "on_demand" ? '<span class="badge" style="color:var(--warn)">LIVE</span> ' : ""}${r.amount >= 1000000 ? '<span class="badge" style="color:var(--ok)">HIGH VALUE</span> ' : ""}<span class="badge src-${esc(r.source_id)}">${esc(r.source_id)}</span> ${r.source_ref ? `<span class="mono dim" style="font-size:11px">${esc(r.source_ref)}</span>` : ""}</td>
+      <td class="amt">${r.amount != null ? "$" + fmtMoney(r.amount) : ""}</td>
+      <td>${esc(r.title)}</td>
+      <td class="ent">${entCell(r.entities)}</td>
+    </tr>`);
+  }
+  tbody.innerHTML = html.join("");
+  tbody.querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", () => openRecord(tr.dataset.id)));
+  bindEntLinks(tbody);
+}
+
+function bindEntLinks(root) {
+  root.querySelectorAll(".entlink").forEach((el) => {
+    el.style.cursor = "pointer";
+    el.style.textDecoration = "underline dotted";
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openDossier(el.dataset.ent);
+    });
+  });
+}
+["f-q", "f-entity", "f-from", "f-to", "f-min", "f-max", "f-group"].forEach((id) => $(id).addEventListener("change", doSearch));
+$("f-q").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
+$("f-entity").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
+
+$("btn-csv").addEventListener("click", () => {
+  const dsl = currentDsl();
+  const qs = new URLSearchParams(Object.fromEntries(Object.entries(dsl).filter(([, v]) => v != null && v !== "")));
+  qs.set("limit", "50000");
+  window.open("/api/export?" + qs, "_blank");
+  toast("Export started (up to 50,000 rows)");
+});
+
+$("btn-save").addEventListener("click", () => {
+  const name = prompt("Name this search:", "My search");
+  if (!name) return;
+  api("/api/saved_searches", { method: "POST", body: { name, dsl: currentDsl() } })
+    .then(() => { toast("Saved"); loadSaved(); });
+});
+
+$("btn-preset").addEventListener("click", async () => {
+  const dsl = currentDsl();
+  const ents = cur.rows?.[0]?.entities ? cur.rows[0].entities.split(",").slice(0, 6) : [];
+  const sugg = await api("/api/presets/suggest", { method: "POST", body: { dsl, entities: ents } });
+  modal(`<h3 style="margin-top:0">Suggested groups</h3>
+    ${sugg.map((s, i) => `<div class="row"><label><input type="radio" name="pg" value="${i}"> <b>${esc(s.name)}</b></label></div>`).join("")}
+    <div class="row" style="margin-top:14px"><button class="primary" id="pg-go">Create group</button><button id="pg-no">Cancel</button></div>`);
+  $("pg-go").onclick = async () => {
+    const i = +document.querySelector("input[name=pg]:checked").value;
+    const s = sugg[i];
+    closeModal();
+    const r = await api("/api/groups", { method: "POST", body: { name: s.name, dsl: s.dsl, is_preset: true } });
+    toast(`Group created — ${r.members.toLocaleString()} members`);
+    loadGroups();
+  };
+  $("pg-no").onclick = closeModal;
+});
+
+/* ---------- record drawer ---------- */
+async function openRecord(id) {
+  const r = await api("/api/record/" + id);
+  const extra = Object.entries(r.extra || {}).filter(([, v]) => v != null && v !== "").map(([k, v]) =>
+    `<span class="k">${esc(k.replace(/_/g, " "))}</span><span class="v">${Array.isArray(v) ? esc(v.join(", ")) : esc(v)}</span>`).join("");
+  $("drawer").innerHTML = `
+    <button class="close" id="dr-close">✕</button>
+    <div style="margin-bottom:6px"><span class="badge src-${esc(r.source_id)}">${esc(r.source_id)}</span>
+      ${r.fetch_method === "on_demand" ? '<span class="badge" style="color:var(--warn)">LIVE fetch</span>' : ""}
+      ${r.purged ? '<span class="badge" style="color:var(--bad)">marked for deletion</span>' : ""}
+      ${r.keep_flag ? '<span class="badge" style="color:var(--ok)">kept</span>' : ""}</div>
+    <h2 style="margin:10px 0 4px;font-size:16px">${esc(r.title)}</h2>
+    <div class="kv">
+      <span class="k">Date</span><span class="v mono">${fmtDate(r.record_date) || "—"}</span>
+      ${r.amount != null ? `<span class="k">Amount</span><span class="v mono">$${fmtMoney(r.amount)} ${esc(r.currency || "")}</span>` : ""}
+      <span class="k">Source ref</span><span class="v mono">${esc(r.source_ref || "—")}</span>
+    </div>
+    ${r.mentions?.length ? `<h3>Entities</h3><div>${r.mentions.map((m) =>
+      `<span class="badge entlink" data-ent="${esc(m.entity_raw)}" style="margin:2px 4px 2px 0">${esc(m.entity_raw)} <span class="dim">[${esc(m.role || m.entity_type)}]</span></span>`).join("")}</div>` : ""}
+    ${extra ? `<h3>Details</h3><div class="kv">${extra}</div>` : ""}
+    <div class="row" style="margin-top:12px">
+      <button id="dr-report" class="primary">Produce the report</button>
+      <span class="dim" style="font-size:12px">highlight, re-layout, copy or export it as an image</span>
+    </div>
+    <h3>Provenance</h3>
+    <div class="kv">
+      <span class="k">Fetch method</span><span class="v mono">${esc(r.fetch_method)}</span>
+      <span class="k">Captured</span><span class="v mono">${esc(r.capture_date || "")}</span>
+      ${r.snapshot_at ? `<span class="k">Snapshot</span><span class="v mono">${esc(r.snapshot_at)}</span>` : ""}
+      <span class="k">Source URL</span><span class="v">${r.source_url ? `<a href="${esc(r.source_url)}" target="_blank" rel="noopener">${esc(r.source_url)}</a>` : "—"}</span>
+      ${r.mirror_url ? `<span class="k">Mirror</span><span class="v mono"><a href="${esc(r.mirror_url)}" target="_blank" rel="noopener">${esc(r.mirror_url)}</a></span>` : ""}
+    </div>
+    <div class="row">
+      <button id="dr-keep" class="${r.keep_flag ? "" : "primary"}">${r.keep_flag ? "Remove keep flag" : "Flag: keep forever"}</button>
+    </div>`;
+  $("drawer").classList.remove("hidden");
+  $("drawer").classList.remove("wide");
+  bindEntLinks($("drawer"));
+  $("dr-close").onclick = () => $("drawer").classList.add("hidden");
+  if ($("dr-report")) $("dr-report").onclick = () => window.Report && window.Report.open(r);
+  return r;
+  $("dr-keep").onclick = async () => {
+    await api("/api/records/" + id + "/keep", { method: "POST", body: { keep: !r.keep_flag } });
+    toast(r.keep_flag ? "Keep flag removed" : "Record will never be purged");
+    openRecord(id);
+  };
+}
+
+/* ---------- entity dossier ---------- */
+async function openDossier(nm) {
+  let d;
+  try {
+    d = await api("/api/entity/" + encodeURIComponent(nm) + "?limit=500");
+  } catch (e) {
+    return toast("Entity not found: " + e.message);
+  }
+  const st = d.stats;
+  $("drawer").classList.add("wide");
+  $("drawer").innerHTML = `
+    <button class="close" id="dr-close">✕</button>
+    <div style="margin-bottom:4px"><span class="badge" style="font-size:12px">ENTITY DOSSIER</span>
+      ${d.merges.filter((m) => !m.reverted_at).length ? ' <span class="badge" style="color:var(--ok)">merged (' + d.merges.filter((m) => !m.reverted_at).length + ')</span>' : ""}</div>
+    <h2 style="margin:8px 0 2px;font-size:19px">${esc(d.name)}</h2>
+    <div class="dim" style="font-size:12.5px">${esc(st.sources || "no sources yet")}</div>
+    <div class="kv" style="margin-top:10px">
+      <span class="k">Records</span><span class="v mono">${(st.records ?? 0).toLocaleString()}</span>
+      <span class="k">Total amount</span><span class="v mono">$${fmtMoney(st.amount)}</span>
+      <span class="k">Date range</span><span class="v mono">${fmtDate(st.from)} → ${fmtDate(st.to) || "—"}</span>
+    </div>
+    <div class="row">
+      <button class="primary" id="dos-search">Search this entity</button>
+      <button id="dos-preset">Suggest group</button>
+    </div>
+    ${d.variants?.length > 1 ? `<h3>Name variants (${d.variants.length})</h3><div>${d.variants.map((v) =>
+      `<span class="badge entlink" data-ent="${esc(v.entity_raw)}" style="margin:2px 4px 2px 0">${esc(v.entity_raw)} <span class="dim">(${v.n.toLocaleString()})</span></span>`).join("")}</div>` : ""}
+    ${d.merges?.length ? `<h3>Merges</h3><div>${d.merges.map((m) => `
+      <div class="dim" style="font-size:12.5px;margin:4px 0">${esc(m.source_entity)} → ${esc(m.target_entity)}${m.reverted_at ? " (reverted)" : ""}
+      ${m.reverted_at ? "" : ` <button class="danger" data-mid="${esc(m.merge_id)}" style="padding:2px 8px;font-size:11px">Ungroup</button>`}</div>`).join("")}</div>` : ""}
+    ${d.cooccurring?.length ? `<h3>Appears with</h3><div>${d.cooccurring.map((c) =>
+      `<span class="badge entlink" data-ent="${esc(c.entity_raw)}" style="margin:2px 4px 2px 0">${esc(c.entity_raw)} <span class="dim">(${c.n.toLocaleString()})</span></span>`).join("")}</div>` : ""}
+    <div class="row" style="margin-top:12px">
+      <button id="dos-skip" title="Step through every record where this name appears, one at a time">Skip through (${(st.records ?? 0).toLocaleString()} records)</button>
+    </div>
+    <div id="dos-skip-panel" class="hidden" style="margin-top:8px"></div>
+    <h3>Records (${Math.min(st.records ?? 0, 500)} of ${(st.records ?? 0).toLocaleString()})</h3>
+    <div class="tblwrap" style="max-height:340px;overflow-y:auto"><table class="grid"><tbody>
+    ${d.records.map((r) => `<tr class="clickable" data-id="${esc(r.record_id)}">
+      <td class="mono dim" style="white-space:nowrap">${fmtDate(r.record_date)}</td>
+      <td><span class="badge src-${esc(r.source_id)}">${esc(r.source_id)}</span></td>
+      <td class="amt">${r.amount != null ? "$" + fmtMoney(r.amount) : ""}</td>
+      <td>${esc(r.title)}</td>
+    </tr>`).join("")}
+    </tbody></table></div>`;
+  $("drawer").classList.remove("hidden");
+  $("dr-close").onclick = () => $("drawer").classList.add("hidden");
+  bindEntLinks($("drawer"));
+  $("dos-search").onclick = () => {
+    $("f-entity").value = d.name;
+    $("f-q").value = "";
+    SEL_SOURCES.clear(); updateSrcBtn();
+    $("f-from").value = ""; $("f-to").value = ""; $("f-min").value = ""; $("f-max").value = "";
+    document.querySelector('#tabs button[data-tab="search"]').click();
+    doSearch();
+  };
+  $("dos-preset").onclick = async () => {
+    const r = await api("/api/groups", { method: "POST", body: { name: `${d.name} — everything, all sources`, dsl: { entity: d.name }, is_preset: true } });
+    toast(`Preset group created — ${r.members.toLocaleString()} members`);
+    loadGroups();
+  };
+  document.querySelectorAll("#drawer button[data-mid]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/api/entities/unmerge", { method: "POST", body: { merge_id: b.dataset.mid } });
+    openDossier(nm);
+  }));
+  $("drawer").querySelectorAll("tr.clickable").forEach((tr) => tr.addEventListener("click", () => openRecord(tr.dataset.id)));
+
+  // name skip-through: step through every record where this name appears
+  const recs = d.records || [];
+  let skipPos = 0;
+  const skipPanel = $("dos-skip-panel");
+  function renderSkip() {
+    if (!recs.length) {
+      skipPanel.innerHTML = `<div class="dim" style="font-size:12.5px">No records to skip through.</div>`;
+      return;
+    }
+    skipPos = Math.max(0, Math.min(skipPos, recs.length - 1));
+    const r = recs[skipPos];
+    skipPanel.innerHTML = `
+      <div class="panel" style="padding:10px 12px">
+        <div class="row" style="margin-bottom:6px">
+          <button id="skip-prev" ${skipPos === 0 ? "disabled" : ""}>‹ Prev</button>
+          <span class="mono dim" id="skip-pos">${skipPos + 1} / ${recs.length}${(st.records ?? 0) > recs.length ? " (first " + recs.length + " of " + (st.records ?? 0).toLocaleString() + ")" : ""}</span>
+          <button id="skip-next" ${skipPos === recs.length - 1 ? "disabled" : ""}>Next ›</button>
+          <button id="skip-open" class="primary" style="margin-left:auto">Open record</button>
+        </div>
+        <div class="mono dim" style="font-size:12px;white-space:nowrap">${fmtDate(r.record_date)} · <span class="badge src-${esc(r.source_id)}">${esc(r.source_id)}</span> ${r.amount != null ? "· $" + fmtMoney(r.amount) : ""}</div>
+        <div style="margin-top:6px;font-size:13.5px">${esc(r.title)}</div>
+      </div>`;
+    $("skip-prev").onclick = () => { skipPos--; renderSkip(); };
+    $("skip-next").onclick = () => { skipPos++; renderSkip(); };
+    $("skip-open").onclick = () => openRecord(r.record_id);
+  }
+  $("dos-skip").onclick = () => {
+    skipPanel.classList.toggle("hidden");
+    if (!skipPanel.classList.contains("hidden")) renderSkip();
+  };
+}
+
+/* ---------- groups ---------- */
+let SUGG = [];
+
+async function loadSuggestions() {
+  SUGG = await api("/api/suggestions");
+  $("sugg-list").innerHTML = SUGG.map((s, i) => `
+    <div class="panel" style="margin-top:8px;padding:10px 14px">
+      <div><span class="badge" style="color:${s.flag === "FLAG" ? "var(--warn)" : "var(--ok)"}">${s.flag}</span> ${esc(s.label)}</div>
+      ${s.dsl ? `<div class="row" style="margin-top:6px;margin-bottom:0">
+        <button data-sugg="${i}" class="primary" style="font-size:12px;padding:4px 10px">Create group</button>
+        <button data-suggrun="${i}" style="font-size:12px;padding:4px 10px">Search it</button>
+      </div>` : ""}
+    </div>`).join("") || '<p class="dim" style="margin-top:8px">Nothing discovered yet — run some searches first.</p>';
+  $("sugg-list").querySelectorAll("button[data-sugg]").forEach((b) => b.addEventListener("click", async () => {
+    const s = SUGG[+b.dataset.sugg];
+    const name = s.label.split("—")[0].split("appears")[0].split("records")[0].trim().slice(0, 60) || "Suggested group";
+    const r = await api("/api/groups", { method: "POST", body: { name, dsl: s.dsl, is_preset: true } });
+    clog(`group created: "${name}" — ${r.members.toLocaleString()} members`, "ok");
+    toast(`Group created — ${r.members.toLocaleString()} members`);
+    loadGroups();
+  }));
+  $("sugg-list").querySelectorAll("button[data-suggrun]").forEach((b) => b.addEventListener("click", () => {
+    const s = SUGG[+b.dataset.suggrun];
+    $("f-q").value = ""; $("f-entity").value = s.entity || "";
+    SEL_SOURCES = new Set(s.dsl && s.dsl.source ? s.dsl.source.split(",") : []);
+    updateSrcBtn(); renderSourceFlyout();
+    $("f-from").value = s.dsl && s.dsl.date_from ? s.dsl.date_from : ""; $("f-to").value = "";
+    $("f-min").value = s.dsl && s.dsl.min_amount ? s.dsl.min_amount : ""; $("f-max").value = "";
+    document.querySelector('#tabs button[data-tab="search"]').click();
+    doSearch();
+  }));
+}
+
+async function loadGroups() {
+  GROUPS = await api("/api/groups");
+  $("f-group").innerHTML = '<option value="">All records</option>' + GROUPS.map((g) => `<option value="${esc(g.group_id)}">${esc(g.name)}</option>`).join("");
+  document.querySelector("#grp-table tbody").innerHTML = GROUPS.map((g) => `
+    <tr>
+      <td><b>${esc(g.name)}</b>${g.is_preset ? ' <span class="badge" style="color:var(--warn)">preset</span>' : ""}</td>
+      <td class="dim">${g.is_preset ? "suggested" : "manual"}</td>
+      <td class="amt">${(g.members ?? 0).toLocaleString()}</td>
+      <td class="dim">${fmtDate(g.created_at)}</td>
+      <td class="row" style="margin:0">
+        <button data-act="run" data-id="${esc(g.group_id)}">Search inside</button>
+        <button data-act="del" data-id="${esc(g.group_id)}" class="danger">Delete</button>
+      </td>
+    </tr>`).join("");
+  document.querySelectorAll("#grp-table button[data-act]").forEach((b) => b.addEventListener("click", async () => {
+    if (b.dataset.act === "run") {
+      const qs = new URLSearchParams({ limit: 100 });
+      const res = await api(`/api/groups/${b.dataset.id}/search?` + qs);
+      cur = { dsl: { group: b.dataset.id }, ...res };
+      document.querySelectorAll("#tabs button").forEach((x) => x.classList.remove("active"));
+      document.querySelector('#tabs button[data-tab="search"]').classList.add("active");
+      document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+      $("tab-search").classList.add("active");
+      $("f-group").value = b.dataset.id;
+      $("totals").innerHTML = `<b>${res.totals.records.toLocaleString()}</b> records in this group · showing ${res.rows.length}`;
+      const tbody = document.querySelector("#results tbody");
+      tbody.innerHTML = res.rows.map((r) => `<tr class="clickable" data-id="${esc(r.record_id)}">
+        <td class="mono dim">${fmtDate(r.record_date)}</td>
+        <td><span class="badge src-${esc(r.source_id)}">${esc(r.source_id)}</span></td>
+        <td class="amt">${r.amount != null ? "$" + fmtMoney(r.amount) : ""}</td>
+        <td>${esc(r.title)}</td><td class="ent">${esc(r.entities || "")}</td></tr>`).join("");
+      tbody.querySelectorAll("tr").forEach((tr) => tr.addEventListener("click", () => openRecord(tr.dataset.id)));
+    } else {
+      if (!confirm("Delete this group (records themselves are kept)?")) return;
+      await api("/api/groups/" + b.dataset.id, { method: "DELETE" });
+      loadGroups();
+    }
+  }));
+}
+
+$("btn-grp-add").addEventListener("click", async () => {
+  const name = $("grp-name").value.trim() || prompt("Group name:", "My group");
+  if (!name) return;
+  const r = await api("/api/groups", { method: "POST", body: { name, dsl: currentDsl(), is_preset: false } });
+  clog(`group created: "${name}" — ${r.members.toLocaleString()} members`, "ok");
+  $("grp-name").value = "";
+  toast(`Group created — ${r.members.toLocaleString()} members`);
+  loadGroups();
+});
+
+/* ---------- retention ---------- */
+const RULE_TEXT = {
+  keep_all: "keep everything",
+  years_from_record: (v) => `delete records older than ${v} years (by record date)`,
+  days_from_capture: (v) => `delete items captured more than ${v} days ago`,
+  one_shot: "delete one-shot (on-demand) fetches after 1 day",
+};
+
+function policyText(p) {
+  const base = p.scope === "global" ? "all records" :
+    p.scope === "source" ? `source “${p.scope_ref}”` :
+    p.scope === "group" ? `group ${p.scope_ref}` :
+    p.scope === "entity" ? `entity “${p.scope_ref}”` : p.scope;
+  const rule = typeof RULE_TEXT[p.rule] === "function" ? RULE_TEXT[p.rule](p.value) : RULE_TEXT[p.rule];
+  return `${base} → ${rule}`;
+}
+
+async function loadPolicies() {
+  const rows = await api("/api/policies");
+  document.querySelector("#pol-table tbody").innerHTML = rows.map((p) => `
+    <tr>
+      <td>${esc(p.scope)}</td>
+      <td class="mono">${esc(p.scope_ref || "—")}</td>
+      <td>${esc(p.rule)}${p.value ? ` (${p.value})` : ""}</td>
+      <td class="mono">${p.value ?? "—"}</td>
+      <td><input type="checkbox" class="check" data-id="${esc(p.policy_id)}" ${p.armed ? "checked" : ""}></td>
+      <td><button class="danger" data-del="${esc(p.policy_id)}">Delete</button></td>
+    </tr>`).join("") || '<tr><td colspan="6" class="dim">No policies — default is keep-all.</td></tr>';
+  document.querySelectorAll("#pol-table input.check").forEach((c) => c.addEventListener("change", async () => {
+    await api(`/api/policies/${c.dataset.id}/armed`, { method: "POST", body: { armed: c.checked } });
+    loadPreview();
+  }));
+  document.querySelectorAll("#pol-table button[data-del]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/api/policies/" + b.dataset.del, { method: "DELETE" });
+    loadPolicies(); loadPreview();
+  }));
+}
+
+async function loadPreview() {
+  const p = await api("/api/retention/preview");
+  $("ret-preview").innerHTML = `
+    <span class="lbl">Effective policy (most specific armed)</span>
+    <div style="margin:6px 0"><b>${esc(policyText(p.policy))}</b></div>
+    <span class="lbl">Dry run</span>
+    <div class="big">${(p.records_to_remove ?? 0).toLocaleString()} records <span class="dim" style="font-size:14px">would be removed · $${fmtMoney(p.amount_affected)} affected</span></div>
+    <div class="dim" style="margin-top:6px;font-size:12.5px">${(p.marks ?? 0).toLocaleString()} records currently marked (awaiting purge)</div>`;
+}
+
+$("btn-preview").addEventListener("click", () => loadPreview().catch((e) => toast(e.message)));
+$("btn-mark").addEventListener("click", async () => {
+  const p = await api("/api/retention/preview");
+  if (!p.records_to_remove) { toast("Nothing to mark under the current policy"); return; }
+  if (!confirm(`Mark ${p.records_to_remove.toLocaleString()} records for deletion? Nothing is deleted until you Purge (after the grace period).`)) return;
+  const r = await api("/api/retention/mark", { method: "POST" });
+  clog(`retention: marked ${r.marked.toLocaleString()} record(s) for deletion (grace ${r.grace_hours ?? 24} h)`, "warn");
+  toast(`Marked — total marked: ${r.marked_total.toLocaleString()}`);
+  loadPreview();
+});
+$("btn-unmark").addEventListener("click", async () => {
+  if (!confirm("Clear all deletion marks?")) return;
+  const r = await api("/api/retention/unmark", { method: "POST" });
+  toast(`Marks cleared — remaining: ${r.remaining_marks.toLocaleString()}`);
+  loadPreview();
+});
+$("btn-purge").addEventListener("click", async () => {
+  const h = +($("grace-h").value || 0);
+  if (!confirm(`Purge records marked more than ${h} h ago? This deletes them from the local database. Keep-flagged records are never touched.`)) return;
+  const r = await api("/api/retention/purge", { method: "POST", body: { grace_seconds: h * 3600 } });
+  clog(`retention: purged ${r.purged.toLocaleString()} record(s)`, "ok");
+  toast(`Purge done — ${r.remaining_marks.toLocaleString()} marks still within grace`);
+  loadPreview();
+});
+
+$("btn-pol-add").addEventListener("click", async () => {
+  const scope = $("pol-scope").value;
+  const rule = $("pol-rule").value;
+  const body = {
+    scope,
+    scope_ref: $("pol-ref").value.trim() || (scope === "global" ? null : undefined),
+    rule,
+    value: $("pol-value").value ? +$("pol-value").value : null,
+    armed: $("pol-armed").checked,
+  };
+  if (scope !== "global" && !body.scope_ref) { toast("Enter which " + scope + " this applies to"); return; }
+  if ((rule === "years_from_record" || rule === "days_from_capture") && !body.value) { toast("Enter N for this rule"); return; }
+  await api("/api/policies", { method: "POST", body });
+  toast("Policy added");
+  loadPolicies(); loadPreview();
+});
+
+/* ---------- entities ---------- */
+$("btn-ent-find").addEventListener("click", async () => {
+  const q = $("ent-q").value.trim();
+  if (!q) return;
+  const cands = await api("/api/entity_candidates?q=" + encodeURIComponent(q));
+  const box = $("ent-cands");
+  if (!cands.length) { box.innerHTML = '<p class="dim">No variants found.</p>'; return; }
+  box.innerHTML = `<table class="grid"><thead><tr><th>Merge in</th><th>Name</th><th>Match</th><th>Records</th><th>Sources</th><th></th></tr></thead><tbody>
+    ${cands.map((c, i) => `<tr>
+      <td><input type="checkbox" class="check ent-cand" data-i="${i}" ${i > 0 ? "checked" : ""}></td>
+      <td class="mono" data-cand="${i}">${esc(c.entity_raw)}</td>
+      <td class="dim">${esc(c.match)}</td>
+      <td class="amt">${c.n.toLocaleString()}</td>
+      <td class="dim">${esc(c.sources || "")}</td>
+      <td><button data-searchent="${esc(c.entity_raw)}">Search</button> <button data-openent="${esc(c.entity_raw)}">Dossier</button></td>
+    </tr>`).join("")}
+  </tbody></table>
+  <div class="row">
+    <span class="dim">Merge checked rows into</span>
+    <select id="ent-target">${cands.map((c, i) => `<option value="${i}" ${i === 0 ? "selected" : ""}>${esc(c.entity_raw)} (${c.n})</option>`).join("")}</select>
+    <button class="primary" id="ent-merge-go">Merge</button>
+  </div>`;
+  box.querySelectorAll("button[data-searchent]").forEach((b) => b.addEventListener("click", () => {
+    $("f-entity").value = b.dataset.searchent;
+    document.querySelector('#tabs button[data-tab="search"]').click();
+    doSearch();
+  }));
+  box.querySelectorAll("button[data-openent]").forEach((b) => b.addEventListener("click", () => openDossier(b.dataset.openent)));
+  $("ent-merge-go").addEventListener("click", async () => {
+    const tgt = cands[+$("ent-target").value].entity_norm;
+    const srcs = [...box.querySelectorAll(".ent-cand:checked")].map((c) => cands[+c.dataset.i].entity_norm).filter((n) => n !== tgt);
+    if (!srcs.length) { toast("Nothing to merge"); return; }
+    if (!confirm(`Merge ${srcs.length} variant(s) into “${tgt}”?\nEvery merge is recorded and can be ungrouped.`)) return;
+    for (const s of srcs) await api("/api/entities/merge", { method: "POST", body: { source: s, target: tgt, reason: "manual (UI)" } });
+    clog(`entities: merged ${srcs.length} name(s) into ${tgt}`, "ok");
+    toast(`Merged ${srcs.length} variant(s) into ${tgt}`);
+    loadMerges();
+  });
+});
+
+async function loadMerges() {
+  const rows = await api("/api/merges");
+  document.querySelector("#merge-table tbody").innerHTML = rows.map((m) => `
+    <tr>
+      <td class="mono">${esc(m.target_entity)}</td>
+      <td class="mono dim">${esc(m.source_entity)}</td>
+      <td class="amt">${m.alias_hits}</td>
+      <td class="amt">${m.target_hits}</td>
+      <td class="dim">${esc(m.reason || "")}</td>
+      <td class="dim">${fmtDate(m.created_at)}${m.reverted_at ? " (reverted)" : ""}</td>
+      <td>${m.reverted_at ? "" : `<button class="danger" data-mid="${esc(m.merge_id)}">Ungroup</button>`}</td>
+    </tr>`).join("") || '<tr><td colspan="7" class="dim">No merges yet.</td></tr>';
+  document.querySelectorAll("#merge-table button[data-mid]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/api/entities/unmerge", { method: "POST", body: { merge_id: b.dataset.mid } });
+    toast("Ungrouped — searches now treat them separately");
+    loadMerges();
+  }));
+}
+
+/* ---------- saved ---------- */
+async function loadSaved() {
+  const rows = await api("/api/saved_searches");
+  document.querySelector("#saved-table tbody").innerHTML = rows.map((s) => `
+    <tr>
+      <td><b>${esc(s.name)}</b></td>
+      <td class="mono dim">${esc(JSON.stringify(s.dsl))}</td>
+      <td>${s.schedule && s.schedule !== "never" ? `<span class="badge" style="color:var(--ok)">${esc(s.schedule)}</span>` : '<span class="dim">—</span>'}</td>
+      <td class="mono dim">${s.last_run_at ? fmtDate(s.last_run_at) + " " + String(s.last_run_at).slice(11, 16) : '—'}</td>
+      <td class="dim">${fmtDate(s.created_at)}</td>
+      <td class="row" style="margin:0">
+        <button data-run="${esc(s.search_id)}">Run</button>
+        <button class="danger" data-del="${esc(s.search_id)}">Delete</button>
+      </td>
+    </tr>`).join("") || '<tr><td colspan="6" class="dim">No saved searches yet.</td></tr>';
+  document.querySelectorAll("#saved-table button[data-run]").forEach((b) => b.addEventListener("click", async () => {
+    const all = await api("/api/saved_searches");
+    const s = all.find((x) => x.search_id === b.dataset.run);
+    const dsl = s.dsl;
+    $("f-q").value = dsl.q || ""; $("f-entity").value = dsl.entity || "";
+    SEL_SOURCES = new Set(dsl.source ? dsl.source.split(",") : []);
+    updateSrcBtn(); renderSourceFlyout();
+    $("f-from").value = dsl.date_from || ""; $("f-to").value = dsl.date_to || "";
+    $("f-min").value = dsl.min_amount || ""; $("f-max").value = dsl.max_amount || ""; $("f-group").value = "";
+    document.querySelector('#tabs button[data-tab="search"]').click();
+    doSearch();
+  }));
+  document.querySelectorAll("#saved-table button[data-del]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/api/saved_searches/" + b.dataset.del, { method: "DELETE" });
+    loadSaved();
+  }));
+}
+
+$("btn-save-cur").addEventListener("click", async () => {
+  const name = $("save-name").value.trim();
+  if (!name) return;
+  const schedule = $("save-schedule") ? $("save-schedule").value : "never";
+  await api("/api/saved_searches", { method: "POST", body: { name, dsl: currentDsl(), schedule } });
+  if (schedule !== "never") clog(`scheduled search saved: "${name}" (${schedule}) — will run in the background`, "ok");
+  $("save-name").value = "";
+  if ($("save-schedule")) $("save-schedule").value = "never";
+  toast("Search saved" + (schedule !== "never" ? ` — ${schedule}` : ""));
+  loadSaved();
+});
+
+/* ---------- watchlist ---------- */
+async function loadWatch() {
+  const d = await api("/api/watch");
+  const watches = d.watches || [];
+  const hits = d.hits || [];
+  document.querySelector("#watch-table tbody").innerHTML = watches.map((w) => `
+    <tr>
+      <td><b>${esc(w.name)}</b>${w.notes ? `<div class="hint">${esc(w.notes)}</div>` : ""}</td>
+      <td class="dim">${esc(w.watch_type)}</td>
+      <td>${w.hits ? `<span class="badge" style="color:var(--ok)">${w.hits}</span>` : '<span class="dim">0</span>'}</td>
+      <td class="dim">${w.last_hit ? fmtDate(w.last_hit) : '—'}</td>
+      <td>${w.active ? '<span class="dim">on</span>' : '<span class="dim">off</span>'}</td>
+      <td class="row" style="margin:0">
+        <button data-wact="${esc(w.watch_id)}" data-wact-v="${w.active ? 0 : 1}">${w.active ? "Disable" : "Enable"}</button>
+        <button class="danger" data-wdel="${esc(w.watch_id)}">Remove</button>
+      </td>
+    </tr>`).join("") || '<tr><td colspan="6" class="dim">No watches yet. Add a name, company, or keyword above.</td></tr>';
+  document.querySelector("#watch-hits-table tbody").innerHTML = hits.map((h) => `
+    <tr>
+      <td><b>${esc(h.watch_name)}</b></td>
+      <td>${esc(h.matched_entity)}</td>
+      <td class="dim">${esc(h.source_id)}</td>
+      <td class="dim">${h.record_date || '—'}</td>
+      <td>${h.amount != null ? "$" + Number(h.amount).toLocaleString() : '—'}</td>
+      <td><a href="#" data-open="${esc(h.record_id)}" title="${esc((h.title || '').slice(0, 120))}">${esc((h.title || '(untitled)').slice(0, 46))}${(h.title || '').length > 46 ? '…' : ''}</a></td>
+      <td>${h.source_url ? `<a href="${esc(h.source_url)}" target="_blank" rel="noopener">source</a>` : '—'}</td>
+    </tr>`).join("") || '<tr><td colspan="7" class="dim">No flags yet. Add a watch, then hit “Re-scan now”.</td></tr>';
+  document.querySelectorAll("#watch-table button[data-wact]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/api/watch/" + b.dataset.wact + "/active", { method: "POST", body: { active: b.dataset.wactV === "1" } });
+    loadWatch();
+  }));
+  document.querySelectorAll("#watch-table button[data-wdel]").forEach((b) => b.addEventListener("click", async () => {
+    await api("/api/watch/" + b.dataset.wdel, { method: "DELETE" });
+    loadWatch();
+  }));
+  document.querySelectorAll("#watch-hits-table a[data-open]").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault(); openRecord(a.dataset.open);
+  }));
+}
+
+$("btn-watch-add").addEventListener("click", async () => {
+  const name = $("watch-name").value.trim();
+  if (!name) return;
+  try {
+    await api("/api/watch", { method: "POST", body: { name, type: $("watch-type").value, notes: $("watch-notes").value } });
+    $("watch-name").value = ""; $("watch-notes").value = "";
+    toast("Watching: " + name);
+    loadWatch();
+  } catch (e) { toast("Watch error: " + e.message, "err"); }
+});
+
+$("btn-watch-scan").addEventListener("click", async () => {
+  const btn = $("btn-watch-scan"); btn.disabled = true; btn.textContent = "Scanning…";
+  try {
+    const r = await api("/api/watch/scan", { method: "POST", body: {} });
+    toast(`Scan done — ${r.new_hits} new flags`);
+    loadWatch();
+  } catch (e) { toast("Scan error: " + e.message, "err"); }
+  finally { btn.disabled = false; btn.textContent = "Re-scan now"; }
+});
+
+/* ---------- cross-reference / anomalies ---------- */
+let XREF_LOADED = false;
+async function loadXRef() {
+  const status = $("xref-status"); status.textContent = "Loading…";
+  try {
+    const d = await api("/api/analysis?limit=40");
+    XREF_LOADED = true;
+    document.querySelector("#xref-table tbody").innerHTML = (d.lobbyist_donor_xref || []).map((r) => `
+      <tr><td><b>${esc(r.name)}</b></td><td>$${Number(r.donor_total).toLocaleString()}</td><td>${r.donor_records}</td><td>${r.lobbying_records}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">None.</td></tr>';
+    document.querySelector("#dupdon-table tbody").innerHTML = (d.duplicate_donors || []).map((r) => `
+      <tr><td class="mono">${esc(r.postal)}</td><td class="dim">${esc(r.party)}</td><td>$${Number(r.amount).toLocaleString()}</td><td>${r.distinct_names}</td><td class="dim">${esc(r.donors)}</td></tr>`).join("") || '<tr><td colspan="5" class="dim">None.</td></tr>';
+    document.querySelector("#namevar-table tbody").innerHTML = (d.name_variant_donors || []).map((r) => `
+      <tr><td><b>${esc(r.name)}</b></td><td>${r.distinct_postals}</td><td class="mono dim">${esc(r.postals)}</td><td>${r.payments}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">None.</td></tr>';
+    const an = d.anomalies || {};
+    document.querySelector("#anom-over-table tbody").innerHTML = (an.over_max || []).map((r) => `
+      <tr><td><b>${esc(r.donor)}</b></td><td style="color:var(--err)">$${Number(r.amount).toLocaleString()}</td><td class="dim">${esc(r.party)}</td><td class="dim">${esc(r.event)}</td><td class="dim">${r.date || '—'}</td></tr>`).join("") || '<tr><td colspan="5" class="dim">None.</td></tr>';
+    document.querySelector("#anom-pat-table tbody").innerHTML = (an.identical_amount_patterns || []).map((r) => `
+      <tr><td>$${Number(r.amount).toLocaleString()}</td><td>${r.distinct_donors}</td><td>${r.payments}</td></tr>`).join("") || '<tr><td colspan="3" class="dim">None.</td></tr>';
+    status.textContent = "Loaded.";
+  } catch (e) { status.textContent = "Error: " + e.message; }
+}
+$("btn-xref-load").addEventListener("click", () => { XREF_LOADED = false; loadXRef(); });
+
+/* ---------- theme ---------- */
+(function () {
+  const sel = $("theme");
+  if (!sel) return;
+  sel.value = document.documentElement.dataset.theme || "canada";
+  sel.addEventListener("change", () => {
+    document.documentElement.dataset.theme = sel.value;
+    localStorage.setItem("canopener.theme", sel.value);
+    if (window.Report) window.Report.retheme();
+  });
+})();
+
+/* ---------- deep link: ?report=<record_id> opens the record + its report ---------- */
+(async function reportLink() {
+  const rid = new URLSearchParams(location.search).get("report");
+  if (!rid) return;
+  try {
+    const r = await openRecord(rid);
+    if (r && window.Report) setTimeout(() => window.Report.open(r), 250);
+  } catch (e) { toast("no record " + rid); }
+})();
+
+/* ---------- data screen (first run + permanent) ---------- */
+let DM = null;
+let DM_MODE = {};
+let DM_TIMER = null;
+let DM_WIRED = false;
+
+const DM_COLOR = {
+  grants: "#56d364", contracts: "#d2a8ff", contracts_pd: "#d2a8ff", spend: "#56d364",
+  estimates: "#56d364", debt_charges: "#56d364", intl_loans: "#79c0ff",
+  intl_obligations: "#79c0ff", intl_assistance: "#79c0ff", hansard: "#ffa657",
+  committee_meetings: "#ffa657", committee_evidence: "#ffa657", bills: "#ffa657",
+  travel: "#f778ba", briefing_notes: "#f778ba", crtc: "#a5b4c4", ati: "#a5b4c4",
+  ogc_catalog: "#a5b4c4", statscan: "#a5b4c4", news: "#a5b4c4", lobbying_reg: "#79c0ff",
+  lobbying_mcr: "#79c0ff", elections: "#ffa657", elections_results: "#ffa657", corp: "#a5b4c4",
+};
+
+async function showData() {
+  DM = await api("/api/data");
+  DM_MODE = {};
+  const hasLocal = (DM.sources || []).some((s) => s.local_records > 0);
+  (DM.sources || []).forEach((s) => {
+    // reflect current state: sources already local show as Prebuilt, the rest Live.
+    DM_MODE[s.id] = s.local_records > 0 ? "prebuilt" : "live";
+  });
+  if (!hasLocal) {
+    // first run, nothing local yet: default to the recommended preset
+    const rec = (DM.presets || []).find((p) => p.star);
+    if (rec) rec.sources.forEach((s) => (DM_MODE[s] = "prebuilt"));
+  }
+  dmWire();
+  dmRender();
+  $("onboard").classList.remove("hidden");
+}
+
+function dmWire() {
+  if (DM_WIRED) return;
+  DM_WIRED = true;
+  $("dm-set-prebuilt").addEventListener("click", () => dmSetAll("prebuilt"));
+  $("dm-set-official").addEventListener("click", () => dmSetAll("official"));
+  $("dm-set-live").addEventListener("click", () => dmSetAll("live"));
+  $("dm-filter").addEventListener("input", dmRender);
+  $("dm-start").addEventListener("click", dmStart);
+  $("dm-later").addEventListener("click", dmSkip);
+  const bd = $("btn-data");
+  if (bd) bd.addEventListener("click", () => showData().catch((e) => toast(e.message)));
+}
+
+dmWire();
+
+function dmSetAll(mode) {
+  (DM.sources || []).forEach((s) => {
+    if (mode === "official" && !s.official) return; // no official fetch for this one — leave it
+    DM_MODE[s.id] = mode;
+  });
+  dmRender();
+}
+
+function dmRender() {
+  const srcs = DM.sources || [];
+  const local = srcs.filter((s) => DM_MODE[s.id] !== "live").length;
+  $("dm-c-local").textContent = local;
+  $("dm-c-live").textContent = srcs.length - local;
+  $("dm-c-total").textContent = srcs.length;
+
+  const longSel = srcs.filter((s) => s.long && DM_MODE[s.id] === "official");
+  const warn = $("dm-warn");
+  if (longSel.length) {
+    warn.className = "dm-warn";
+    warn.innerHTML = `<b>Heads up:</b> ${longSel.map((s) => esc(s.name)).join(", ")} via Official take <b>hours to days</b>. It runs in the background, and starting again picks up where it stopped.`;
+  } else {
+    warn.className = "dm-warn hidden";
+  }
+
+  $("dm-presets").innerHTML = (DM.presets || []).map((p) => {
+    const on = p.sources.every((s) => DM_MODE[s] === "prebuilt");
+    const some = p.sources.some((s) => DM_MODE[s] === "prebuilt") && !on;
+    return `<button class="dm-preset${on ? " on" : ""}" data-p="${p.id}" title="${some ? "some of these are Prebuilt" : ""}">
+      <span class="p-name">${esc(p.name)}${p.star ? '<span class="p-sub">★ recommended</span>' : ""}</span>
+      <span class="n">${p.sources.length}</span></button>`;
+  }).join("");
+  document.querySelectorAll(".dm-preset").forEach((b) =>
+    b.addEventListener("click", () => {
+      const p = (DM.presets || []).find((x) => x.id === b.dataset.p);
+      if (!p) return;
+      const on = !p.sources.every((s) => DM_MODE[s] === "prebuilt");
+      p.sources.forEach((s) => (DM_MODE[s] = on ? "prebuilt" : "live"));
+      dmRender();
+    })
+  );
+
+  const q = ($("dm-filter").value || "").toLowerCase();
+  $("dm-rows").innerHTML = srcs
+    .filter((s) => !q || s.name.toLowerCase().includes(q) || s.id.includes(q))
+    .map((s) => {
+      const m = DM_MODE[s.id];
+      const note = s.note + (s.live ? "" : " · no live portal");
+      const localBit = s.local_records ? ` · ${s.local_records.toLocaleString()} local` : "";
+      return `<tr>
+        <td><span class="dm-dot" style="background:${DM_COLOR[s.id] || "#a5b4c4"}"></span><b>${esc(s.name)}</b>
+          <div class="dm-note">${esc(note)}${localBit}</div></td>
+        <td><span class="dm-seg">
+          <button data-s="${s.id}" data-m="prebuilt" class="${m === "prebuilt" ? "on" : ""}">Prebuilt</button>
+          <button data-s="${s.id}" data-m="official" class="${m === "official" ? "on" : ""}" ${s.official ? "" : "disabled title='no official bulk fetch for this source'"}>Official</button>
+          <button data-s="${s.id}" data-m="live" class="${m === "live" ? "on" : ""}" ${s.live ? "" : "disabled title='no live portal'"}>Live</button>
+        </span></td>
+      </tr>`;
+    })
+    .join("");
+  document.querySelectorAll(".dm-seg button:not(:disabled)").forEach((b) =>
+    b.addEventListener("click", () => {
+      DM_MODE[b.dataset.s] = b.dataset.m;
+      dmRender();
+    })
+  );
+
+  const nPre = srcs.filter((s) => DM_MODE[s.id] === "prebuilt").length;
+  const nOff = srcs.filter((s) => DM_MODE[s.id] === "official").length;
+  $("dm-start").textContent = nPre + nOff ? `Start — ${nPre} Prebuilt${nOff ? ` + ${nOff} Official` : ""}` : "Start — live only";
+}
+
+async function dmStart() {
+  const modes = {};
+  (DM.sources || []).forEach((s) => (modes[s.id] = DM_MODE[s.id]));
+  let st;
+  try {
+    st = await api("/api/data/install", { method: "POST", body: { modes } });
+  } catch (e) {
+    toast("Data install failed to start: " + e.message);
+    return;
+  }
+  if (!st || st.jobs === 0 || st.total === 0) {
+    dmFinish();
+    return;
+  }
+  dmProgress();
+}
+
+function dmSkip() {
+  localStorage.setItem("canopener.onboarded", "1");
+  $("onboard").classList.add("hidden");
+  clog("started live only — no bulk data", "ok");
+}
+
+function dmFinish() {
+  localStorage.setItem("canopener.onboarded", "1");
+  $("onboard").classList.add("hidden");
+  clog("started — live only (no bulk download)", "ok");
+}
+
+function dmProgress() {
+  $("dm-prog").classList.remove("hidden");
+  $("dm-fill").style.width = "0%";
+  $("dm-prog-msg").textContent = "Running in the background — the app keeps working.";
+  if (DM_TIMER) clearInterval(DM_TIMER);
+  DM_TIMER = setInterval(dmPollProgress, 1500);
+  dmPollProgress();
+}
+
+async function dmPollProgress() {
+  let st;
+  try { st = await api("/api/data/status"); }
+  catch { return; }
+  $("dm-fill").style.width = (st.percent || 0) + "%";
+  const phaseText = {
+    downloading: "downloading", fetching: "fetching from the official source",
+    ingesting: "installing into the database", starting: "starting",
+  }[st.phase] || st.phase;
+  const bits = [];
+  if (st.total) bits.push(`${st.index + 1} / ${st.total} — ${st.source}`);
+  if (phaseText) bits.push(phaseText);
+  if (st.message) bits.push(st.message);
+  bits.push((st.percent || 0) + "%");
+  $("dm-prog-msg").textContent = bits.filter(Boolean).join(" · ");
+  if (st.state === "done") {
+    clearInterval(DM_TIMER); DM_TIMER = null;
+    const failed = (st.failed || []).map((f) => f.id).join(", ");
+    clog(`data install: ${(st.done || []).length} source(s) installed, ${(st.records || 0).toLocaleString()} records${failed ? " · failed: " + failed : ""}`, failed ? "warn" : "ok");
+    localStorage.setItem("canopener.onboarded", "1");
+    $("dm-prog-msg").textContent = `Done — ${(st.records || 0).toLocaleString()} records installed${failed ? " · failed: " + failed : ""}`;
+    setTimeout(() => location.reload(), 1200);
+  } else if (st.state === "error") {
+    clearInterval(DM_TIMER); DM_TIMER = null;
+    $("dm-prog-msg").textContent = "That didn't work: " + (st.error || "unknown error");
+  }
+}
+
+/* ---------- boot ---------- */
+(async function boot() {
+  let h = null;
+  try {
+    h = await api("/api/health");
+    document.querySelector(".tag").textContent = `Canadian federal records — ${h.records.toLocaleString()} local · ${h.sources} sources`;
+    clog(`connected — ${h.records.toLocaleString()} local records across ${h.sources} sources`, "ok");
+  } catch (e) { document.querySelector(".tag").textContent = "connection error: " + e.message; clog("connection error: " + e.message, "err"); }
+  if (h) LOCAL_RECORDS = h.records;
+  if (h && h.records === 0 && !localStorage.getItem("canopener.onboarded")) {
+    showData().catch((e) => clog("data screen failed: " + e.message, "err"));
+  }
+  await loadSources().catch(() => {});
+  await loadGroups().catch(() => {});
+  await doSearch().catch(() => {});
+})();

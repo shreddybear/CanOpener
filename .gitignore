@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Data — user data and local DB files NEVER enter the repo
+*.duckdb
+*.duckdb.wal
+data/
+*.csv
+*.xlsx
+*.zip
+
+# OS
+.DS_Store

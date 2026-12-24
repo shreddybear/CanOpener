@@ -1,0 +1,181 @@
+{
+  "tag": "2026-12-23",
+  "repo": "shreddybear/CanOpener",
+  "pieces": {
+    "ati": {
+      "file": "canopener-2026-12-23-ati.duckdb.zst",
+      "size": 45057884,
+      "sha256": "be2872db31b77bb3cf84c44a532113f3f6ee557b1ef885b791d6f11b6803e506",
+      "records": 207559,
+      "mentions": 207559
+    },
+    "bills": {
+      "file": "canopener-2026-12-23-bills.duckdb.zst",
+      "size": 615774,
+      "sha256": "4f61781dc5f3563eb6c780cdd3c5064047fa67a14974867d24deb5b3372b8523",
+      "records": 5481,
+      "mentions": 0
+    },
+    "briefing_notes": {
+      "file": "canopener-2026-12-23-briefing_notes.duckdb.zst",
+      "size": 23288477,
+      "sha256": "18adaf4c66344faa08b03f47ce7bfb8600625f9f0db121a7f69dd3d5fae57552",
+      "records": 163476,
+      "mentions": 490428
+    },
+    "committee_evidence": {
+      "file": "canopener-2026-12-23-committee_evidence.duckdb.zst",
+      "size": 376888409,
+      "sha256": "ad589b8709599f82cd993e404b1eb7cc99ac36e4688fff5aed6991b5e267f5ba",
+      "records": 1475697,
+      "mentions": 3085458
+    },
+    "committee_meetings": {
+      "file": "canopener-2026-12-23-committee_meetings.duckdb.zst",
+      "size": 159910,
+      "sha256": "d0805f12bce81147637031a99132b9fdaec87e63a0e12dc8011b185f2adecf1d",
+      "records": 1252,
+      "mentions": 1252
+    },
+    "contracts": {
+      "file": "canopener-2026-12-23-contracts.duckdb.zst",
+      "size": 91873208,
+      "sha256": "8b1a604756015648278fac0a1b25f72a1c89de80574c7b7b8d7076b2d5475683",
+      "records": 511134,
+      "mentions": 1498367
+    },
+    "contracts_pd": {
+      "file": "canopener-2026-12-23-contracts_pd.duckdb.zst",
+      "size": 216585183,
+      "sha256": "8bc321b6ca30cd4d4affe4be5ab1847984d26aa5416b202201b9bf5fe493c035",
+      "records": 1336147,
+      "mentions": 2672217
+    },
+    "corp": {
+      "file": "canopener-2026-12-23-corp.duckdb.zst",
+      "size": 25028,
+      "sha256": "02c4a146381f943bda950d0e67a81df657a6a9f2bb9445db212bc0b30b714230",
+      "records": 121,
+      "mentions": 181
+    },
+    "crtc": {
+      "file": "canopener-2026-12-23-crtc.duckdb.zst",
+      "size": 31871077,
+      "sha256": "c16d352a720d2971446738d7f82b9f71644e79c9dc17f0da92816d6afa854bbd",
+      "records": 9597,
+      "mentions": 78303
+    },
+    "debt_charges": {
+      "file": "canopener-2026-12-23-debt_charges.duckdb.zst",
+      "size": 208449,
+      "sha256": "3ff0771f36fcbf41c83d22dc107b9b59b85eadf280d690b3438925d3409ab116",
+      "records": 2259,
+      "mentions": 0
+    },
+    "elections": {
+      "file": "canopener-2026-12-23-elections.duckdb.zst",
+      "size": 954542059,
+      "sha256": "ebb28814fb6ddec4ab4ca72428ca519698920e8b58eef6e247f21039c730c2ca",
+      "records": 6600283,
+      "mentions": 20146477
+    },
+    "elections_results": {
+      "file": "canopener-2026-12-23-elections_results.duckdb.zst",
+      "size": 976631,
+      "sha256": "204a5743fb443f85f657f4d5d72305f3898a5f41d4ce1239f7a63a1fee25cf3a",
+      "records": 6962,
+      "mentions": 9818
+    },
+    "estimates": {
+      "file": "canopener-2026-12-23-estimates.duckdb.zst",
+      "size": 2288169,
+      "sha256": "a77619831d49dbbd2e5a5f41a8c2443fa1160302addc494e641a5c2eff12c0ad",
+      "records": 22187,
+      "mentions": 22187
+    },
+    "grants": {
+      "file": "canopener-2026-12-23-grants.duckdb.zst",
+      "size": 247552008,
+      "sha256": "65609c5c6363ad7d951aa076be263730553756e8d758c772a7acefa08c6092b9",
+      "records": 1383317,
+      "mentions": 2766634
+    },
+    "hansard": {
+      "file": "canopener-2026-12-23-hansard.duckdb.zst",
+      "size": 217376726,
+      "sha256": "7eed668b1ca25dc62b5a42636158b5443380ab70cfc12a966b2801811e643a46",
+      "records": 502360,
+      "mentions": 760939
+    },
+    "intl_assistance": {
+      "file": "canopener-2026-12-23-intl_assistance.duckdb.zst",
+      "size": 3326035,
+      "sha256": "7ae0c8db3990e83eff849e36839a0e9212c06454c3174be0986e12ef0d9dd516",
+      "records": 34093,
+      "mentions": 34093
+    },
+    "intl_loans": {
+      "file": "canopener-2026-12-23-intl_loans.duckdb.zst",
+      "size": 1086842,
+      "sha256": "09c8bbb8f0a8b8e9b45286588a6db95686a33cc85d0e09eba5d9fe8fd6a3826e",
+      "records": 9702,
+      "mentions": 19404
+    },
+    "intl_obligations": {
+      "file": "canopener-2026-12-23-intl_obligations.duckdb.zst",
+      "size": 32975,
+      "sha256": "666fe148dd7d8dfd532555193bb53962ab7ea7d6d7b26ce9abdde3734dc1684f",
+      "records": 258,
+      "mentions": 516
+    },
+    "lobbying_mcr": {
+      "file": "canopener-2026-12-23-lobbying_mcr.duckdb.zst",
+      "size": 68907845,
+      "sha256": "91e79d7733f4365a240e572870f5c7807b1409d51cfdec02168ebb273d343e91",
+      "records": 395467,
+      "mentions": 2003374
+    },
+    "lobbying_reg": {
+      "file": "canopener-2026-12-23-lobbying_reg.duckdb.zst",
+      "size": 46449018,
+      "sha256": "01de6897daded2a8163c05b2cc1d2edecba3c6a6f8cd180fd9bc2d459f828315",
+      "records": 180354,
+      "mentions": 712202
+    },
+    "news": {
+      "file": "canopener-2026-12-23-news.duckdb.zst",
+      "size": 43951,
+      "sha256": "2145bee9011d8c0eb27f79896d77f2bbf79b9c1c7fd976a683af4128cb0422fd",
+      "records": 176,
+      "mentions": 0
+    },
+    "ogc_catalog": {
+      "file": "canopener-2026-12-23-ogc_catalog.duckdb.zst",
+      "size": 9634168,
+      "sha256": "5b1093dd3f0dfec2dbba5946216dd0ce887ee3a4b0ba5322aa6dbc93939114a8",
+      "records": 48598,
+      "mentions": 48598
+    },
+    "spend": {
+      "file": "canopener-2026-12-23-spend.duckdb.zst",
+      "size": 1664446,
+      "sha256": "1a3d208c83bc850891ce587c8a4108b05783e853ab0e36545e0bc64094f92a03",
+      "records": 17037,
+      "mentions": 17037
+    },
+    "statscan": {
+      "file": "canopener-2026-12-23-statscan.duckdb.zst",
+      "size": 1744763,
+      "sha256": "63249cb180546c0f08d8151deede30d906c4b93256bf27887bcd381db744f324",
+      "records": 10283,
+      "mentions": 10283
+    },
+    "travel": {
+      "file": "canopener-2026-12-23-travel.duckdb.zst",
+      "size": 26437382,
+      "sha256": "36fe402a0037fce7def8c69f7ee0bdbd5c33149dc014407e9302dfb08cfa059b",
+      "records": 159036,
+      "mentions": 317524
+    }
+  }
+}
