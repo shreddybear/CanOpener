@@ -9,46 +9,38 @@ the box.
 
 ## Getting started
 
-A terminal is only needed once — to fetch the app. Everything after that is
-double-click, no commands.
+You download **one file** and run it. The first time, it fetches the rest of
+CanOpener from GitHub, sets everything up, and opens the app. No terminal
+needed for day-to-day use.
 
-### Step 1 — get the app onto your machine (one-time)
+### Step 1 — download the launcher (one file)
 
-CanOpener is a small folder of plain files — the [repo](https://github.com/shreddybear/CanOpener).
-Pull it onto the machine once:
-
-- **No terminal:** open the repo in your browser → **Code** → **Download .zip** → unzip.
-- **With git:**
-  ```bash
-  git clone git@github.com:shreddybear/CanOpener.git
-  # or, over HTTPS:  git clone https://github.com/shreddybear/CanOpener.git
-  ```
-
-Either way you now have a `CanOpener` folder holding the launchers below.
-
-### Step 2 — get Python (skip if you already have it)
-
-CanOpener needs **Python 3.10 or newer** (one-time, ~30 seconds):
-
-- **macOS** — download the installer from [python.org](https://www.python.org/downloads/) and click through the wizard.
-- **Windows** — download the installer from [python.org](https://www.python.org/downloads/) and tick **“Add python.exe to PATH”** on the first screen.
-- **Linux** — you almost certainly have it (Ubuntu/Debian: `python3 --version`).
-
-### Step 3 — double-click the launcher
-
-| You're on | Double-click |
+| You're on | This one file |
 |---|---|
-| **macOS** | `CanOpener.command` (first time: right-click → **Open**) |
+| **macOS** | `CanOpener.command` |
 | **Windows** | `CanOpener.bat` |
-| **Linux** | `CanOpener.sh` (or run `./install.sh --desktop` once for a “CanOpener” app-menu entry) |
+| **Linux** | `CanOpener.sh` |
 
-The **first run** builds everything (a minute or two, you'll see progress in a
-small window), then the CanOpener window opens. Every run after that:
-double-click → the window opens, nothing else happens.
+Get it from the [repo](https://github.com/shreddybear/CanOpener) — open the
+file in your browser and download it (advanced: `git clone` the whole repo and
+use the launcher inside it). Put the file anywhere; the Desktop works.
 
-That's it. You can close the terminal window when you see the app.
+### Step 2 — run it
 
-### Step 4 — choose your data (the Data screen)
+| You're on | Do this |
+|---|---|
+| **macOS** | Double-click (first time: right-click → **Open**) |
+| **Windows** | Double-click |
+| **Linux** | `chmod +x CanOpener.sh` once, then double-click (or `./CanOpener.sh`) |
+
+The first run needs **Python 3.10+** and an internet connection. If Python is
+missing, the launcher tells you exactly how to get it (macOS/Windows: the
+[python.org](https://www.python.org/downloads/) installer; Linux:
+`python3 --version`). It then fetches CanOpener and installs its
+dependencies — a minute or two — and the window opens. Every run after that
+just opens the app.
+
+### Step 3 — choose your data (the Data screen)
 
 The first time the app opens, the **Data** screen lets you choose how you
 get *each* source — every source sits in one of three states:
@@ -70,7 +62,7 @@ background (progress bar); *Later* starts live-only. You can return to this
 screen any time from the Sources tab → *Data setup*, and updates to your
 local sources happen on demand (Sources tab → *Update*) — never silently.
 
-### Step 5 — search
+### Step 4 — search
 
 Type a keyword (finds records that *mention* it) or an entity name
 (person/org — finds records that *involve* them), pick sources if you like,
