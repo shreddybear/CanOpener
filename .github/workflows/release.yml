@@ -1,0 +1,270 @@
+name: Release installers
+
+# Chunk A2: three-platform installers (.exe / .dmg / .AppImage) + release ZIP.
+# Manual run only — the owner clicks "Run workflow" (optionally setting the
+# tag; default app-<today>). The release job creates the tag + release at the
+# end; assets upload via the API (chunked, no 2 GB web limit).
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (default: app-<today>)"
+        required: false
+        default: ""
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      version: ${{ steps.t.outputs.version }}
+      version4: ${{ steps.t.outputs.version4 }}
+    steps:
+      - id: t
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          [ -z "$TAG" ] && TAG="app-$(date -u +%F)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          VERNUM="$(echo "${TAG#app-}" | tr '-' '.')"
+          echo "version=$VERNUM" >> "$GITHUB_OUTPUT"
+          IFS='.' read -ra P <<< "$VERNUM"
+          while [ "${#P[@]}" -lt 4 ]; do P+=("0"); done
+          echo "version4=$(IFS='.'; echo "${P[*]}")" >> "$GITHUB_OUTPUT"
+
+  zip:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release ZIP (the repo as code — no data, no .git)
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          python3 - "$TAG" <<'EOF'
+          import os, shutil, subprocess, sys
+          tag = sys.argv[1]
+          subprocess.run(["git", "archive", "--format=tar", "HEAD"], check=True,
+                         stdout=open("src.tar", "wb"))
+          os.makedirs("stage", exist_ok=True)
+          subprocess.run(["tar", "-xf", "src.tar", "-C", "stage"], check=True)
+          shutil.move("stage", f"CanOpener-{tag}")
+          shutil.make_archive(f"CanOpener-{tag}", "zip", root_dir=".")
+          print(os.path.getsize(f"CanOpener-{tag}.zip"), "bytes")
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip
+          path: CanOpener-${{ needs.meta.outputs.tag }}.zip
+          if-no-files-found: error
+
+  windows:
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pywebview pythonnet pyinstaller
+      - name: PyInstaller (onedir)
+        env:
+          CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
+        run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
+      - name: WebView2 bootstrapper
+        run: curl.exe -L -o webview2-bootstrapper.exe https://go.microsoft.com/fwlink/?linkid=2146403
+      - name: Inno Setup
+        run: |
+          choco install innosetup --yes
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging/CanOpener.iss "/DMYVERSION=${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/CanOpener-windows-x64-setup.exe
+          if-no-files-found: error
+
+  macos-arm64:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pywebview pyinstaller
+      - name: App icon (.icns)
+        run: |
+          set -e
+          mkdir -p build/icon.iconset
+          SRC=app/static/img/logo-512.png
+          sips -z 16 16 "$SRC"     --out build/icon.iconset/icon_16x16.png
+          sips -z 32 32 "$SRC"     --out build/icon.iconset/icon_16x16@2x.png
+          sips -z 32 32 "$SRC"     --out build/icon.iconset/icon_32x32.png
+          sips -z 64 64 "$SRC"     --out build/icon.iconset/icon_32x32@2x.png
+          sips -z 128 128 "$SRC"   --out build/icon.iconset/icon_128x128.png
+          sips -z 256 256 "$SRC"   --out build/icon.iconset/icon_128x128@2x.png
+          sips -z 256 256 "$SRC"   --out build/icon.iconset/icon_256x256.png
+          sips -z 512 512 "$SRC"   --out build/icon.iconset/icon_256x256@2x.png
+          sips -z 512 512 "$SRC"   --out build/icon.iconset/icon_512x512.png
+          sips -z 1024 1024 "$SRC" --out build/icon.iconset/icon_512x512@2x.png
+          iconutil -c icns build/icon.iconset -o build/CanOpener.icns
+      - name: PyInstaller (onedir .app)
+        env:
+          CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
+          CANOPENER_ICNS: build/CanOpener.icns
+        run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
+      - name: Ad-hoc codesign
+        run: codesign --force --deep --sign - dist/CanOpener.app
+      - name: DMG
+        run: |
+          set -e
+          mkdir -p dmg-root
+          cp -R dist/CanOpener.app dmg-root/
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname CanOpener -srcfolder dmg-root -ov -format UDZO CanOpener-macos-arm64.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: CanOpener-macos-arm64.dmg
+          if-no-files-found: error
+
+  macos-x86_64:
+    needs: meta
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pywebview pyinstaller
+      - name: App icon (.icns)
+        run: |
+          set -e
+          mkdir -p build/icon.iconset
+          SRC=app/static/img/logo-512.png
+          sips -z 16 16 "$SRC"     --out build/icon.iconset/icon_16x16.png
+          sips -z 32 32 "$SRC"     --out build/icon.iconset/icon_16x16@2x.png
+          sips -z 32 32 "$SRC"     --out build/icon.iconset/icon_32x32.png
+          sips -z 64 64 "$SRC"     --out build/icon.iconset/icon_32x32@2x.png
+          sips -z 128 128 "$SRC"   --out build/icon.iconset/icon_128x128.png
+          sips -z 256 256 "$SRC"   --out build/icon.iconset/icon_128x128@2x.png
+          sips -z 256 256 "$SRC"   --out build/icon.iconset/icon_256x256.png
+          sips -z 512 512 "$SRC"   --out build/icon.iconset/icon_256x256@2x.png
+          sips -z 512 512 "$SRC"   --out build/icon.iconset/icon_512x512.png
+          sips -z 1024 1024 "$SRC" --out build/icon.iconset/icon_512x512@2x.png
+          iconutil -c icns build/icon.iconset -o build/CanOpener.icns
+      - name: PyInstaller (onedir .app)
+        env:
+          CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
+          CANOPENER_ICNS: build/CanOpener.icns
+        run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
+      - name: Ad-hoc codesign
+        run: codesign --force --deep --sign - dist/CanOpener.app
+      - name: DMG
+        run: |
+          set -e
+          mkdir -p dmg-root
+          cp -R dist/CanOpener.app dmg-root/
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname CanOpener -srcfolder dmg-root -ov -format UDZO CanOpener-macos-x86_64.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x86_64
+          path: CanOpener-macos-x86_64.dmg
+          if-no-files-found: error
+
+  linux:
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-window.txt pyinstaller
+      - name: PyInstaller (onedir, Qt backend)
+        env:
+          CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
+        run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
+      - name: AppImage
+        run: |
+          set -e
+          APPDIR=appimage/CanOpener-x86_64
+          mkdir -p "$APPDIR"
+          cp -R dist/CanOpener/. "$APPDIR/"
+          cp packaging/CanOpener.desktop "$APPDIR/"
+          cp app/static/img/logo-256.png "$APPDIR/CanOpener.png"
+          cp packaging/gpl-notice.md "$APPDIR/"
+          curl -L -o linuxdeploy-x86_64.AppImage \
+            https://github.com/probonopd/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -L -o linuxdeploy-plugin-qt-x86_64.AppImage \
+            https://github.com/probonopd/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+          if ! ./linuxdeploy-x86_64.AppImage --version >/dev/null 2>&1; then
+            export APPIMAGE_EXTRACT_AND_RUN=1
+          fi
+          ./linuxdeploy-x86_64.AppImage --appdir "$APPDIR" --output appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: appimage/CanOpener-x86_64.AppImage
+          if-no-files-found: error
+
+  release:
+    needs: [meta, zip, windows, macos-arm64, macos-x86_64, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Release notes
+        run: |
+          cat > RELEASE_NOTES.md <<EOF
+          Installers and source archive — no git, no Python needed.
+
+          - **CanOpener-windows-x64-setup.exe** — Windows 10/11 (x64), per-user install, no admin rights
+          - **CanOpener-macos-arm64.dmg** — Apple Silicon — **CanOpener-macos-x86_64.dmg** — Intel
+          - **CanOpener-x86_64.AppImage** — Linux x86_64 (self-contained, bundles its own Qt runtime)
+          - **CanOpener-${{ needs.meta.outputs.tag }}.zip** — the source, for the install.sh / install.bat route
+
+          The installers carry the app only, not the data: after first launch
+          the app asks how you want to get the data (full bundle, per-source
+          prebuilt sets, official files, or live-only).
+
+          - Windows: the installer sets up the WebView2 runtime if it is missing.
+          - macOS: unsigned build — first launch is right-click → **Open**.
+          - Linux: \`chmod +x\` once, then run. Database and downloads live in
+            ~/.local/share/CanOpener; the AppImage's gpl-notice.md covers the
+            bundled Qt (GPLv3) components.
+          - macOS/Windows data lives in the per-user application-support folder.
+
+          The full dataset (25 sources, 13,082,836 records) is published in
+          the [data-2026-12-23 release](https://github.com/shreddybear/CanOpener/releases/tag/data-2026-12-23).
+          EOF
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -e
+          files=()
+          while IFS= read -r f; do files+=(-f "$f"); done < <(find dist -type f)
+          echo "assets:"; find dist -type f
+          gh release create "$TAG" --target main \
+            --title "CanOpener $TAG" --notes-file RELEASE_NOTES.md "${files[@]}"
+          echo "https://github.com/shreddybear/CanOpener/releases/tag/$TAG"

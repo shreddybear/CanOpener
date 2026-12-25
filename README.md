@@ -81,6 +81,33 @@ on the internet. (A loopback listener runs alongside it so the desktop
 window and local browsers keep working.) `python app.py --host 0.0.0.0`
 still exists if you explicitly want every interface.
 
+## Installers (one download, double-click)
+
+The [releases](https://github.com/shreddybear/CanOpener/releases) page also
+publishes ready-to-run builds — no Python, no git, no launcher:
+
+| You're on | Install this |
+|---|---|
+| **Windows** 10/11 (64-bit) | `CanOpener-windows-x64-setup.exe` — double-click, no admin rights needed |
+| **macOS** (Apple Silicon) | `CanOpener-macos-arm64.dmg` — drag to Applications |
+| **macOS** (Intel) | `CanOpener-macos-x86_64.dmg` — drag to Applications |
+| **Linux** x86_64 | `CanOpener-x86_64.AppImage` — `chmod +x` once, then run |
+| any OS | `CanOpener-<date>.zip` — the source, for the `install.sh` / `install.bat` route |
+
+The installers carry the app, not the data: first launch opens the same Data
+screen as above (full bundle / per-source prebuilt / official / live-only).
+The database and all downloads live in a per-user folder that an uninstall
+never touches:
+
+- Windows: `%LOCALAPPDATA%\CanOpener`
+- macOS: `~/Library/Application Support/CanOpener`
+- Linux: `~/.local/share/CanOpener`
+
+Notes: the Windows installer sets up the WebView2 runtime if it is missing.
+The macOS builds are unsigned — first launch is right-click → **Open**. The
+Linux AppImage is self-contained (it bundles its own Qt runtime; the
+`gpl-notice.md` inside the AppImage covers the bundled GPL components).
+
 ## Desktop window (default) and `--server`
 
 The launchers (`CanOpener.command` / `CanOpener.bat` / `CanOpener.sh`) just
@@ -296,6 +323,14 @@ install.sh           one-command install, macOS / Linux (--full, --no-window, --
 install.bat          one-command install, Windows
 canopy.py            CLI entry (search / retention / ingest / setup)
 app.py               web app entry (python app.py)
+desktop.py           entry point for the packaged builds (.exe/.app/AppImage) —
+                     resolves the per-user data directory, then runs app.py
+packaging/           installer build files: PyInstaller spec (canopener.spec),
+                     Windows installer script (CanOpener.iss, Inno Setup),
+                     AppImage desktop entry (CanOpener.desktop), GPL notice
+                     for the bundled Qt (gpl-notice.md)
+.github/workflows/release.yml  on demand, builds the .exe / .dmg / .AppImage
+                     + source ZIP on native runners and publishes the release
 app/server.py        Flask API (search, live, retention, groups, entities,
                      dossiers, suggestions, saved, export)
 app/static/          the UI — vanilla HTML/JS/CSS, no build step, fully offline
