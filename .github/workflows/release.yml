@@ -213,7 +213,13 @@ jobs:
           if ! ./linuxdeploy-x86_64.AppImage --version >/dev/null 2>&1; then
             export APPIMAGE_EXTRACT_AND_RUN=1
           fi
-          ./linuxdeploy-x86_64.AppImage --appdir "$APPDIR" --output appimage
+          ./linuxdeploy-x86_64.AppImage --appdir "$APPDIR"
+          # --output did not land the file in appimage/ (run 4 and 5 both left
+          # it elsewhere) - find wherever it was actually written and move it
+          PRODUCED="$(find . -maxdepth 2 -name 'CanOpener*.AppImage' | head -1)"
+          [ -n "$PRODUCED" ] || { echo 'AppImage not found - workspace:'; ls -lhR; exit 1; }
+          echo "moving $PRODUCED -> appimage/CanOpener-x86_64.AppImage"
+          mv "$PRODUCED" appimage/CanOpener-x86_64.AppImage
           ls -lh appimage/
       - uses: actions/upload-artifact@v4
         with:
