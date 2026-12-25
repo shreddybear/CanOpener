@@ -54,7 +54,16 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 function WebView2BootstrapperUsable: Boolean;
 var
   Path: String;
+  FindRec: TFindRec;
 begin
   Path := ExpandConstant('{app}\webview2-bootstrapper.exe');
-  Result := FileExists(Path) and (GetSizeOfFile(Path) >= 500000);
+  Result := False;
+  if FindFirst(Path, FindRec) then
+  begin
+    try
+      Result := (FindRec.SizeHigh > 0) or (FindRec.SizeLow >= 500000);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
 end;
