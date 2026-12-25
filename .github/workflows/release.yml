@@ -53,9 +53,11 @@ jobs:
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
       - name: WebView2 bootstrapper
         run: |
-          curl.exe -fL -o webview2-bootstrapper.exe https://go.microsoft.com/fwlink/?linkid=2146403
+          # the link the Microsoft Edge WebView2 dev page's "Get the Link"
+          # button uses (the old fwlink 2146403 now redirects to Bing)
+          curl.exe -fL -o webview2-bootstrapper.exe "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
           # fail fast if the download landed short (an error page) - the
-          # bootstrapper is ~1.5 MB; anything smaller corrupts the installer
+          # bootstrapper is ~2 MB; anything smaller corrupts the installer
           powershell.exe -NoProfile -Command "if ((Get-Item webview2-bootstrapper.exe).Length -lt 500000) { throw 'webview2 bootstrapper is suspiciously small - the download did not land' }"
       - name: Inno Setup
         run: |
