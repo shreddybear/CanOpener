@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=CanOpener
+Comment=Search Canada's federal public records
+Exec=CanOpener
+Icon=CanOpener
+Terminal=false
+Type=Application
+Categories=Office;Utility;
