@@ -193,14 +193,18 @@ jobs:
       - name: AppImage
         run: |
           set -e
-          # no arch in the AppDir name - linuxdeploy appends -x86_64 itself
           APPDIR=appimage/CanOpener
           mkdir -p "$APPDIR"
           cp -R dist/CanOpener/. "$APPDIR/"
-          cp packaging/CanOpener.desktop "$APPDIR/"
-          cp app/static/img/logo-256.png "$APPDIR/CanOpener.png"
           cp packaging/gpl-notice.md "$APPDIR/"
-          # every AppDir needs an executable AppRun launcher
+          # the C++ linuxdeploy (1-alpha) only finds the desktop file in
+          # usr/share/applications/ and the icon in the hicolor tree - not at
+          # the AppDir root (the old bash-linuxdeploy convention)
+          mkdir -p "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          cp packaging/CanOpener.desktop "$APPDIR/usr/share/applications/"
+          cp app/static/img/logo-256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/CanOpener.png"
+          # every AppDir needs an executable AppRun launcher (a custom AppRun
+          # is kept as-is, linuxdeploy only generates one when absent)
           cat > "$APPDIR/AppRun" <<'RUN'
           #!/bin/sh
           cd "$(dirname "$0")"
@@ -213,9 +217,11 @@ jobs:
           if ! ./linuxdeploy-x86_64.AppImage --version >/dev/null 2>&1; then
             export APPIMAGE_EXTRACT_AND_RUN=1
           fi
-          ./linuxdeploy-x86_64.AppImage --appdir "$APPDIR"
-          # --output did not land the file in appimage/ (run 4 and 5 both left
-          # it elsewhere) - find wherever it was actually written and move it
+          # --output selects the output *plugin* (appimage); without it no
+          # AppImage is created at all, and the file lands in the CWD
+          ./linuxdeploy-x86_64.AppImage --appdir "$APPDIR" --output appimage
+          # the AppImage lands in the working directory - move it to the
+          # canonical location the upload step expects
           PRODUCED="$(find . -maxdepth 2 -name 'CanOpener*.AppImage' | head -1)"
           [ -n "$PRODUCED" ] || { echo 'AppImage not found - workspace:'; ls -lhR; exit 1; }
           echo "moving $PRODUCED -> appimage/CanOpener-x86_64.AppImage"
