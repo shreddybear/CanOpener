@@ -60,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: out/CanOpener-windows-x64-setup.exe
+          path: packaging/out/CanOpener-windows-x64-setup.exe
           if-no-files-found: error
 
   macos-arm64:
@@ -193,7 +193,8 @@ jobs:
       - name: AppImage
         run: |
           set -e
-          APPDIR=appimage/CanOpener-x86_64
+          # no arch in the AppDir name - linuxdeploy appends -x86_64 itself
+          APPDIR=appimage/CanOpener
           mkdir -p "$APPDIR"
           cp -R dist/CanOpener/. "$APPDIR/"
           cp packaging/CanOpener.desktop "$APPDIR/"
@@ -208,13 +209,12 @@ jobs:
           chmod a+rx "$APPDIR/AppRun"
           curl -fL -o linuxdeploy-x86_64.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          curl -fL -o linuxdeploy-plugin-qt-x86_64.AppImage \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
-          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
           if ! ./linuxdeploy-x86_64.AppImage --version >/dev/null 2>&1; then
             export APPIMAGE_EXTRACT_AND_RUN=1
           fi
           ./linuxdeploy-x86_64.AppImage --appdir "$APPDIR" --output appimage
+          ls -lh appimage/
       - uses: actions/upload-artifact@v4
         with:
           name: linux
