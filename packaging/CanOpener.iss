@@ -56,5 +56,5 @@ var
   Path: String;
 begin
   Path := ExpandConstant('{app}\webview2-bootstrapper.exe');
-  Result := FileExists(Path) and (FileSize(Path) >= 500000);
+  Result := FileExists(Path) and (GetSizeOfFile(Path) >= 500000);
 end;
