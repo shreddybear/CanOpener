@@ -35,8 +35,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "dist\CanOpener\*"; DestDir: "{app}"; Flags: ignoreversion
-Source: "webview2-bootstrapper.exe"; DestDir: "{tmp}"; DestName: "webview2.exe"; Flags: deleteafterinstall
+; Source paths are relative to this script (packaging/), not the build root
+Source: "..\dist\CanOpener\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\webview2-bootstrapper.exe"; DestDir: "{tmp}"; DestName: "webview2.exe"; Flags: deleteafterinstall
 
 [Icons]
 Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
