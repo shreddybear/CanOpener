@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=CanOpener
 Comment=Search Canada's federal public records
-Exec=CanOpener
+Exec=AppRun
 Icon=CanOpener
 Terminal=false
 Type=Application

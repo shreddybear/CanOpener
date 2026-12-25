@@ -35,32 +35,6 @@ jobs:
           while [ "${#P[@]}" -lt 4 ]; do P+=("0"); done
           echo "version4=$(IFS='.'; echo "${P[*]}")" >> "$GITHUB_OUTPUT"
 
-  zip:
-    needs: meta
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Release ZIP (the repo as code — no data, no .git)
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          python3 - "$TAG" <<'EOF'
-          import os, shutil, subprocess, sys
-          tag = sys.argv[1]
-          subprocess.run(["git", "archive", "--format=tar", "HEAD"], check=True,
-                         stdout=open("src.tar", "wb"))
-          os.makedirs("stage", exist_ok=True)
-          subprocess.run(["tar", "-xf", "src.tar", "-C", "stage"], check=True)
-          shutil.move("stage", f"CanOpener-{tag}")
-          shutil.make_archive(f"CanOpener-{tag}", "zip", root_dir=".")
-          print(os.path.getsize(f"CanOpener-{tag}.zip"), "bytes")
-          EOF
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zip
-          path: CanOpener-${{ needs.meta.outputs.tag }}.zip
-          if-no-files-found: error
-
   windows:
     needs: meta
     runs-on: windows-latest
@@ -201,6 +175,21 @@ jobs:
         env:
           CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
+      # The source ZIP is built here (not in its own job) so it uploads before
+      # the AppImage step can fail, and shares this job's runner.
+      - name: Release ZIP (the repo as code — no data, no .git)
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          df -h /home/runner .
+          git archive --format=zip --prefix=CanOpener-$TAG/ HEAD -o "CanOpener-$TAG.zip"
+          ls -lh "CanOpener-$TAG.zip"
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zip
+          path: CanOpener-${{ needs.meta.outputs.tag }}.zip
+          if-no-files-found: error
       - name: AppImage
         run: |
           set -e
@@ -210,6 +199,13 @@ jobs:
           cp packaging/CanOpener.desktop "$APPDIR/"
           cp app/static/img/logo-256.png "$APPDIR/CanOpener.png"
           cp packaging/gpl-notice.md "$APPDIR/"
+          # every AppDir needs an executable AppRun launcher
+          cat > "$APPDIR/AppRun" <<'RUN'
+          #!/bin/sh
+          cd "$(dirname "$0")"
+          exec "$(dirname "$0")/CanOpener" "$@"
+          RUN
+          chmod a+rx "$APPDIR/AppRun"
           curl -fL -o linuxdeploy-x86_64.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           curl -fL -o linuxdeploy-plugin-qt-x86_64.AppImage \
@@ -226,7 +222,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [meta, zip, windows, macos-arm64, macos-x86_64, linux]
+    needs: [meta, windows, macos-arm64, macos-x86_64, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
