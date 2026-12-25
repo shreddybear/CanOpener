@@ -68,6 +68,83 @@ def _preload_minizip() -> None:
         return
 
 
+def _ensure_webview2() -> None:
+    """Windows: the desktop window needs the Microsoft Edge WebView2 runtime.
+
+    The installer usually handles this at setup time (the bootstrapper is
+    shipped in the app folder); if it is still missing, run that bundled
+    bootstrapper, or point the user at the Microsoft download. Exits the
+    app on failure — the window cannot render without the runtime.
+    """
+    import sys
+
+    if sys.platform != "win32":
+        return
+
+    import ctypes
+    import pathlib
+    import subprocess
+    import winreg
+
+    GUIDS = (
+        "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}",
+        "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}",
+        "{65C35B14-6C1D-4122-AC46-7148CC9D6497}",
+    )
+    MIN_BUILD = (86, 0, 622, 0)
+
+    def build_of(key_type: int, guid: str):
+        if key_type == winreg.HKEY_LOCAL_MACHINE:
+            path = rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{guid}"
+        else:
+            path = rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"
+        try:
+            with winreg.OpenKey(key_type, path) as key:
+                value = winreg.QueryValueEx(key, "pv")[0]
+            return tuple(int(part) for part in str(value).split("."))
+        except (OSError, ValueError):
+            return None
+
+    def have_runtime() -> bool:
+        return any(
+            (build := build_of(key_type, guid)) is not None and build >= MIN_BUILD
+            for guid in GUIDS
+            for key_type in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+        )
+
+    if have_runtime():
+        return
+
+    def say(message: str) -> None:
+        ctypes.windll.user32.MessageBoxW(0, message, "CanOpener", 0)
+
+    boot = pathlib.Path(sys.executable).parent / "webview2-bootstrapper.exe"
+    if boot.exists():
+        say(
+            "CanOpener needs the Microsoft Edge WebView2 runtime.\n\n"
+            "Installing it now — it downloads from Microsoft, so this takes\n"
+            "as long as your connection allows.\n\n"
+            "If nothing appears, check your connection and start CanOpener again."
+        )
+        try:
+            subprocess.run(
+                [str(boot), "--major-version-only", "--accept-license-terms"],
+                check=False,
+            )
+        except OSError:
+            pass
+        if have_runtime():
+            return
+    say(
+        "CanOpener needs the Microsoft Edge WebView2 runtime,\n"
+        "which is not installed on this PC.\n\n"
+        "Download and install it, then start CanOpener again:\n"
+        "https://go.microsoft.com/fwlink/?linkid=2146403"
+    )
+    sys.exit(1)
+
+
 def _has_display() -> bool:
     import os
     import sys
@@ -85,6 +162,7 @@ def run_window(db_path: str, port: int) -> None:
     import time
 
     _preload_minizip()
+    _ensure_webview2()
     import webview
 
     reusing = _port_open(port)
