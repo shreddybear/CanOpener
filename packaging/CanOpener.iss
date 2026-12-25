@@ -37,12 +37,24 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; Source paths are relative to this script (packaging/), not the build root
 Source: "..\dist\CanOpener\*"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\webview2-bootstrapper.exe"; DestDir: "{tmp}"; DestName: "webview2.exe"; Flags: deleteafterinstall
+; Kept in the app folder, not {tmp}: AVs quarantine exes dropped in temp,
+; which made the install-time run fail with "CreateProcess code 1392".
+; Keeping it also lets the app install the runtime on first launch.
+Source: "..\webview2-bootstrapper.exe"; DestDir: "{app}"; DestName: "webview2-bootstrapper.exe"
 
 [Icons]
 Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{tmp}\webview2.exe"; Parameters: "--silent --major-version-only --accept-license-terms"; Flags: waituntilterminated
+Filename: "{app}\webview2-bootstrapper.exe"; Parameters: "--silent --major-version-only --accept-license-terms"; Flags: waituntilterminated; Check: WebView2BootstrapperUsable
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function WebView2BootstrapperUsable: Boolean;
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{app}\webview2-bootstrapper.exe');
+  Result := FileExists(Path) and (FileSize(Path) >= 500000);
+end;

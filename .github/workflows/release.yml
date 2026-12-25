@@ -52,7 +52,11 @@ jobs:
           CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
       - name: WebView2 bootstrapper
-        run: curl.exe -fL -o webview2-bootstrapper.exe https://go.microsoft.com/fwlink/?linkid=2146403
+        run: |
+          curl.exe -fL -o webview2-bootstrapper.exe https://go.microsoft.com/fwlink/?linkid=2146403
+          # fail fast if the download landed short (an error page) - the
+          # bootstrapper is ~1.5 MB; anything smaller corrupts the installer
+          powershell.exe -NoProfile -Command "if ((Get-Item webview2-bootstrapper.exe).Length -lt 500000) { throw 'webview2 bootstrapper is suspiciously small - the download did not land' }"
       - name: Inno Setup
         run: |
           choco install innosetup --yes
@@ -276,6 +280,13 @@ jobs:
           # gh release create takes assets as positional args, not a flag
           while IFS= read -r f; do files+=("$f"); done < <(find dist -type f)
           echo "assets:"; find dist -type f
+          # same-day re-runs collide on the default tag (app-<date>): the
+          # earlier run's release still exists, and its assets were built
+          # from older code - delete it (removes the tag too) and republish
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists - deleting to republish the current build"
+            gh release delete "$TAG" --yes
+          fi
           gh release create "$TAG" --target main \
             --title "CanOpener $TAG" --notes-file RELEASE_NOTES.md "${files[@]}"
           echo "https://github.com/shreddybear/CanOpener/releases/tag/$TAG"
