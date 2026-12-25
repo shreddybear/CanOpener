@@ -78,7 +78,7 @@ jobs:
           CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/canopener.spec
       - name: WebView2 bootstrapper
-        run: curl.exe -L -o webview2-bootstrapper.exe https://go.microsoft.com/fwlink/?linkid=2146403
+        run: curl.exe -fL -o webview2-bootstrapper.exe https://go.microsoft.com/fwlink/?linkid=2146403
       - name: Inno Setup
         run: |
           choco install innosetup --yes
@@ -210,10 +210,10 @@ jobs:
           cp packaging/CanOpener.desktop "$APPDIR/"
           cp app/static/img/logo-256.png "$APPDIR/CanOpener.png"
           cp packaging/gpl-notice.md "$APPDIR/"
-          curl -L -o linuxdeploy-x86_64.AppImage \
-            https://github.com/probonopd/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          curl -L -o linuxdeploy-plugin-qt-x86_64.AppImage \
-            https://github.com/probonopd/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          curl -fL -o linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fL -o linuxdeploy-plugin-qt-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
           if ! ./linuxdeploy-x86_64.AppImage --version >/dev/null 2>&1; then
             export APPIMAGE_EXTRACT_AND_RUN=1
