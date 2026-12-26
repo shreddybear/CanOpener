@@ -168,6 +168,67 @@ def _has_display() -> bool:
     return bool(os.environ.get("DISPLAY")) or bool(os.environ.get("WAYLAND_DISPLAY"))
 
 
+def _db_in_use(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return (
+        "already open" in msg
+        or "could not lock" in msg
+        or "file is already in use" in msg
+        or "database file is already open" in msg
+    )
+
+
+def _create_server_app(db_path: str):
+    """create_app, with an actionable message when another instance holds the DB.
+
+    DuckDB allows one writer per file: a second CanOpener process (window
+    plus --server, or two --server runs) dies here with a raw IO error.
+    """
+    try:
+        return create_app(db_path)
+    except Exception as e:
+        if _db_in_use(e):
+            raise RuntimeError(
+                "another CanOpener instance has the database open - the app window (or an "
+                "earlier --server run) is probably still running. Close CanOpener and try "
+                "again; if a CanOpener server is already running, just use its URL "
+                "instead of starting a second one."
+            ) from e
+        raise
+
+
+def _can_bind(host: str, port: int) -> bool:
+    """True when a listener could be opened on this address right now."""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _write_server_note(db_path: str, where: str, reused: bool) -> None:
+    # the packaged Windows build is a console-less (GUI) exe - without a
+    # terminal the running server's address is invisible; leave it in the
+    # data directory so it can be found
+    try:
+        import time as _time
+
+        note = pathlib.Path(db_path).parent / "canopener-server.txt"
+        note.write_text(
+            (f"(reused an already-running server) " if reused else "")
+            + f"CanOpener server: {where}\n"
+            f"started: {_time.strftime('%Y-%m-%d %H:%M:%S')}\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
 def run_window(db_path: str, port: int) -> None:
     import os
     import threading
@@ -179,7 +240,7 @@ def run_window(db_path: str, port: int) -> None:
 
     reusing = _port_open(port)
     if not reusing:
-        app = create_app(db_path)
+        app = _create_server_app(db_path)
         t = threading.Thread(
             target=lambda: app.run(host="127.0.0.1", port=port, debug=False, threaded=True),
             daemon=True,
@@ -197,28 +258,44 @@ def run_window(db_path: str, port: int) -> None:
 
 
 def run_server(db_path: str, host: str, port: int, lan_only: bool) -> None:
+    if _port_open(port):
+        # another CanOpener instance already serves on this port; it owns the
+        # database, so a second server could not start anyway - point at the
+        # running one instead of dying on the bind.
+        where = f"http://127.0.0.1:{port}"
+        print(f"a CanOpener server is already running at {where} - reusing it; nothing new was started.")
+        _write_server_note(db_path, where, reused=True)
+        return
+
     if lan_only and host in ("", "auto"):
         ip = _lan_ip()
         if ip == "127.0.0.1":
             print("no LAN interface found — falling back to localhost only")
             host = ip
+        elif not _can_bind(ip, port):
+            # the default-route IP is gone (NIC switched, VPN, stale DHCP):
+            # binding it would crash the process, so serve on loopback
+            print(f"LAN address {ip} cannot be bound (network changed?) — falling back to localhost only")
+            host = "127.0.0.1"
         else:
             # bind the specific LAN interface: reachable from the local
             # network and nowhere else. A loopback listener runs alongside it
             # (same process, same database) so local windows/browsers still work.
             import threading
 
-            app = create_app(db_path)
+            app = _create_server_app(db_path)
             threading.Thread(
                 target=lambda: app.run(host="127.0.0.1", port=port, debug=False, threaded=True),
                 daemon=True,
             ).start()
             print(f"CanOpener server on the LAN: http://{ip}:{port}  (db: {db_path})")
             print("reachable from devices on this network; not from outside it. Ctrl-C stops it.")
+            _write_server_note(db_path, f"http://{ip}:{port} (loopback: http://127.0.0.1:{port})", reused=False)
             app.run(host=ip, port=port, debug=False, threaded=True)
             return
     print(f"CanOpener running at http://{host}:{port}  (db: {db_path})")
-    app = create_app(db_path)
+    app = _create_server_app(db_path)
+    _write_server_note(db_path, f"http://{host}:{port}", reused=False)
     app.run(host=host, port=port, debug=False, threaded=True)
 
 
