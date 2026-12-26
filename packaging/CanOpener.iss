@@ -50,9 +50,9 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-; The WebView2 runtime check mirrors app.py's _ensure_webview2: the runtime
-; (Evergreen) registers its build under EdgeUpdate\Clients\{guid}\pv, per-user
-; (HKCU) or system-wide (HKLM, 64-bit view).
+{ The WebView2 runtime check mirrors app.py's _ensure_webview2: the
+  runtime (Evergreen) registers its build under the EdgeUpdate Clients
+  per-GUID client keys, per-user (HKCU) or system-wide (HKLM, 64-bit view). }
 const
   GUIDS: array[0..3] of String = (
     '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
@@ -134,8 +134,8 @@ begin
   end;
 end;
 
-; The bootstrapper must be a real ~2 MB PE, not a short HTTP error page
-; (the dead fwlink once shipped a 94 KB redirect page as the "bootstrapper").
+{ The bootstrapper must be a real ~2 MB PE, not a short HTTP error page
+  (the dead fwlink once shipped a 94 KB redirect page as the "bootstrapper"). }
 function BootstrapperUsable: Boolean;
 var
   Path: String;
@@ -153,9 +153,9 @@ begin
   end;
 end;
 
-; True when the file is missing or shorter than MinSize bytes — i.e. the
-; install is incomplete, which in practice means the AV quarantized it.
-function FileMissingOrSmall(Path: String; MinSize: Cardinal): Boolean;
+{ True when the file is missing or shorter than MinSize bytes - i.e. the
+  install is incomplete, which in practice means the AV quarantined it. }
+function FileMissingOrSmall(Path: String; MinSize: Integer): Boolean;
 var
   FindRec: TFindRec;
 begin
@@ -191,9 +191,9 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
 
-  ; The bootstrapper runs here (not in [Run]) so the runtime can be
-  ; verified afterwards and a failure gets an explanation instead of
-  ; only the bootstrapper's own error dialog (0x80040c01).
+  { The bootstrapper runs here (not in [Run]) so the runtime can be
+    verified afterwards and a failure gets an explanation instead of
+    only the bootstrapper's own error dialog (0x80040c01). }
   if BootstrapperUsable then
     Exec(ExpandConstant('{app}\webview2-bootstrapper.exe'),
       '--silent --major-version-only --accept-license-terms', '',
