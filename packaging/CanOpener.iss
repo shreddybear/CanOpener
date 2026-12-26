@@ -53,9 +53,15 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-{ The WebView2 runtime check mirrors app.py's _ensure_webview2: the
-  runtime (Evergreen) registers its build under the EdgeUpdate Clients
-  per-GUID client keys, per-user (HKCU) or system-wide (HKLM, 64-bit view). }
+{ The WebView2 runtime check mirrors app.py's _ensure_webview2.
+  Per the Microsoft docs "Distribute your app and the WebView2 Runtime"
+  (learn.microsoft.com/microsoft-edge/webview2/concepts/distribution,
+  updated 2026-10), on 64-bit Windows a per-machine runtime registers pv
+  in the 32-bit registry view (the WOW6432Node tree - Microsoft's own
+  deployment sample searches HKLM with Win64=no), while a per-user install
+  registers under HKCU. Checking only one view reports an installed
+  runtime as missing, so the bootstrapper runs anyway and fails with a
+  0x8004xxxx error; every view is checked below. }
 { Inno Pascal (RemObjects Pascal Script) const values are scalars only -
   no type annotations, no array literals - so the GUIDs are separate
   string constants. }
@@ -111,8 +117,9 @@ begin
 end;
 
 { Inno 6.7.1 registers RegQueryStringValue with RootKey: Integer (the HKEY
-  script type only exists in later Inno versions), and HKCU/HKLM64 are
-  registered as Integer constants, so the parameter must be Integer. }
+  script type only exists in later Inno versions), and HKCU/HKCU32/
+  HKLM32/HKLM64 are all registered as Integer constants, so the parameter
+  must be Integer. }
 function HaveRuntimeIn(keyType: Integer; guid: String): Boolean;
 var
   pv: String;
@@ -123,10 +130,17 @@ end;
 
 function HaveWebView2Runtime: Boolean;
 begin
-  Result := HaveRuntimeIn(HKCU, GUID1) or HaveRuntimeIn(HKLM64, GUID1)
-    or HaveRuntimeIn(HKCU, GUID2) or HaveRuntimeIn(HKLM64, GUID2)
-    or HaveRuntimeIn(HKCU, GUID3) or HaveRuntimeIn(HKLM64, GUID3)
-    or HaveRuntimeIn(HKCU, GUID4) or HaveRuntimeIn(HKLM64, GUID4);
+  { HKCU/HKCU32 = per-user installs (64-bit / 32-bit views of HKCU),
+    HKLM32/HKLM64 = per-machine installs (32-bit / 64-bit views of
+    HKLM). The runtime registers pv under any of them. }
+  Result := HaveRuntimeIn(HKCU, GUID1) or HaveRuntimeIn(HKCU32, GUID1)
+    or HaveRuntimeIn(HKLM32, GUID1) or HaveRuntimeIn(HKLM64, GUID1)
+    or HaveRuntimeIn(HKCU, GUID2) or HaveRuntimeIn(HKCU32, GUID2)
+    or HaveRuntimeIn(HKLM32, GUID2) or HaveRuntimeIn(HKLM64, GUID2)
+    or HaveRuntimeIn(HKCU, GUID3) or HaveRuntimeIn(HKCU32, GUID3)
+    or HaveRuntimeIn(HKLM32, GUID3) or HaveRuntimeIn(HKLM64, GUID3)
+    or HaveRuntimeIn(HKCU, GUID4) or HaveRuntimeIn(HKCU32, GUID4)
+    or HaveRuntimeIn(HKLM32, GUID4) or HaveRuntimeIn(HKLM64, GUID4);
 end;
 
 { The bootstrapper must be a real ~2 MB PE, not a short HTTP error page
@@ -156,15 +170,21 @@ begin
     Exit;
 
   { The bootstrapper runs here (not in [Run]) so the runtime can be
-    verified afterwards and a failure gets an explanation instead of
-    only the bootstrapper's own error dialog (0x80040c01). }
-  if BootstrapperUsable then
+    verified afterwards and a failure gets an explanation. It runs only
+    when the runtime is really missing, with the exact command the
+    Microsoft docs document: "/silent /install" (single dash, that
+    order, no other flags). The bootstrapper rejects unrecognized or
+    mis-ordered parameters with the 0x8004xxxx error family -
+    0x80040c01 is listed in Microsoft's current error-code table as
+    "installation or update files are missing or corrupt" (which is
+    also what an unverifiable or blocked runtime download produces). }
+  if (not HaveWebView2Runtime) and BootstrapperUsable then
     Exec(ExpandConstant('{app}\webview2-bootstrapper.exe'),
-      '--silent --major-version-only --accept-license-terms', '',
+      '/silent /install', '',
       SW_SHOWNORMAL, ewWaitUntilTerminated, RC);
 
   if not HaveWebView2Runtime then
-    MsgBox('The Microsoft Edge WebView2 runtime could not be installed automatically; CanOpener''s window needs it.' + #13#10#13#10
+    MsgBox('The Microsoft Edge WebView2 runtime could not be installed automatically; CanOpener''s window needs it. It downloads from Microsoft, so the PC needs an internet connection.' + #13#10#13#10
       + 'CanOpener will try again when it starts. If that also fails, install the runtime manually from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start CanOpener again.' + #13#10#13#10
       + 'If it cannot be installed at all, you can still use CanOpener: run CanOpener.exe --server from a command prompt and open http://127.0.0.1:8321 in your browser.',
       mbInformation, MB_OK);

@@ -73,8 +73,10 @@ def _ensure_webview2() -> None:
 
     The installer usually handles this at setup time (the bootstrapper is
     shipped in the app folder); if it is still missing, run that bundled
-    bootstrapper, or point the user at the Microsoft download. Exits the
-    app on failure — the window cannot render without the runtime.
+    bootstrapper with the exact command the Microsoft docs document
+    ("/silent /install"), or point the user at the Microsoft download.
+    Exits the app on failure — the window cannot render without the
+    runtime.
     """
     import sys
 
@@ -94,14 +96,18 @@ def _ensure_webview2() -> None:
     )
     MIN_BUILD = (86, 0, 622, 0)
 
-    def build_of(key_type: int, guid: str):
-        # The x64 runtime registers under the 64-bit HKLM view (this process
-        # is 64-bit, so HKLM already means that view); the WOW6432Node path
-        # only holds a 32-bit runtime, which this app never uses. HKCU covers
-        # per-user installs.
+    def build_of(root: int, view: int, guid: str):
+        # The runtime registers under the EdgeUpdate Clients key. Per the
+        # Microsoft docs (Distribute your app and the WebView2 Runtime,
+        # updated 2026-10), on 64-bit Windows a per-machine install writes
+        # the 32-bit registry view (the WOW6432Node tree) even on x64, and
+        # a per-user install writes under HKCU — so every view is checked,
+        # not just the native one (checking one view reports an installed
+        # runtime as missing, and the bootstrapper then fails with a
+        # 0x8004xxxx error).
         path = rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"
         try:
-            with winreg.OpenKey(key_type, path) as key:
+            with winreg.OpenKey(root | view, path, 0, winreg.KEY_READ) as key:
                 value = winreg.QueryValueEx(key, "pv")[0]
             return tuple(int(part) for part in str(value).split("."))
         except (OSError, ValueError):
@@ -109,9 +115,10 @@ def _ensure_webview2() -> None:
 
     def have_runtime() -> bool:
         return any(
-            (build := build_of(key_type, guid)) is not None and build >= MIN_BUILD
+            (build := build_of(root, view, guid)) is not None and build >= MIN_BUILD
             for guid in GUIDS
-            for key_type in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+            for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER)
+            for view in (0, winreg.KEY_WOW64REG)
         )
 
     if have_runtime():
@@ -130,18 +137,22 @@ def _ensure_webview2() -> None:
         )
         try:
             subprocess.run(
-                [str(boot), "--major-version-only", "--accept-license-terms"],
+                [str(boot), "/silent", "/install"],
                 check=False,
+                timeout=900,
             )
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             pass
         if have_runtime():
             return
     say(
         "CanOpener needs the Microsoft Edge WebView2 runtime,\n"
-        "which is not installed on this PC.\n\n"
-        "Download and install it, then start CanOpener again:\n"
-        "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+        "which could not be installed automatically on this PC.\n\n"
+        "Install it manually (needs an internet connection), then start\n"
+        "CanOpener again:\n"
+        "https://go.microsoft.com/fwlink/p/?LinkId=2124703\n\n"
+        "If it cannot be installed at all, you can still use CanOpener:\n"
+        "run CanOpener.exe --server and open http://127.0.0.1:8321 in a browser."
     )
     sys.exit(1)
 

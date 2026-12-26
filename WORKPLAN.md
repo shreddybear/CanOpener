@@ -84,7 +84,7 @@ real .ico; ships logo.ico, PNG stays for GTK/Qt backends).
 Remaining: in-app first-run screen (the three options), app-side
 bundle download with progress, README bundle/Update/live section.
 
-## A2 — Three-platform installers + release ZIP  [IN PROGRESS — all five jobs green + release published `app-2026-12-25`, but the published release is STALE (built from 8b4286b → broken Windows installer); now in the "certify each installer as-installed" phase, 2026-12-25]
+## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#15 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes); one more fresh run, then the owner re-installs + certify as-installed, 2026-12-25]
 
 Owner decision 4 (2026-12-23): non-git users get BOTH the GitHub release
 ZIP and double-click installers — Windows .exe, Mac .dmg, Linux
@@ -258,10 +258,58 @@ screenshots, one push per root cause):
     mapping verified in the same source (_internal\python312.dll ->
     {app}\_internal\python312.dll). All AV-blame messaging removed from
     the installer per the owner (CheckInstalledFiles/FileMissingOrSmall
-    deleted; comments neutralized). STILL OPEN (environmental): the
-    WebView2 Evergreen bootstrapper itself fails on the owner's box
-    (0x80040c01); installer now explains + app retries at launch + the
-    --server/browser escape hatch works without WebView2.
+    deleted; comments neutralized).
+  - #15 (0x80040c01 deep dive, 2026-12-25, owner: "give A one more go,
+    you are not the only one who runs into this"): the owner was right —
+    0x80040c01 is a well-known, widely documented WebView2 installer
+    failure (MS Q&A "Same question: 80+", GitHub #1582/#555 with MSFT
+    responses, 2020-2026). Verified findings: (a) Microsoft's CURRENT
+    official error-code table (the page the WebView2 download page
+    links): 0x80070057 = invalid parameters; 0x8004xxxx (anything) =
+    "installation or update files are missing or corrupt" <- the family
+    0x80040c01 belongs to; 0x80040154 = Edge update service missing/
+    disabled. (b) MSFT (champnic, #1582): 0x80040c01 "can be due to
+    incorrect parameters when calling the installer"; that issue's
+    resolved case was the bootstrapper's SELF-SIGNATURE verification
+    failing when a signature chain is overwritten (we never sign it, so
+    not our cause, but it proves the self-check). (c) #555: the
+    bootstrapper's parameter parsing is strict and ORDER-SENSITIVE —
+    "/silent must be first", "any parameter after /install can cause
+    this error", MSFT: match the docs. OUR TWO REAL BUGS (vs the current
+    official docs, updated 2026-10): the installer called the
+    bootstrapper with '--silent --major-version-only
+    --accept-license-terms' and app.py with '--major-version-only
+    --accept-license-terms' — NOT the documented form '/silent
+    /install' (single dash, that order, only those flags), and the two
+    -- flags are documented nowhere in the WebView2 ecosystem (zero
+    search hits) = the "incorrect parameters" cause MSFT named; the
+    un-honored --silent also explains why the bootstrapper's own UI
+    showed in the owner's screenshot. And the detection: current docs
+    say the per-machine pv key is under HKLM\SOFTWARE\WOW6432Node\
+    Microsoft\EdgeUpdate\Clients\{F3017226...} on 64-bit Windows (32-bit
+    view; Microsoft's own WiX sample searches HKLM Win64="no"), while
+    per-user registers under HKCU — we checked only the native 64-bit
+    view + HKCU, so a machine-wide runtime (present on most Win10/11
+    boxes) was invisible and the bootstrapper ran anyway. (46b186a had
+    "fixed" app.py the other way; the docs' current wording wins.)
+    Bootstrapper binary (the exact 1,997,576-byte PE32 CI ships from
+    LinkId=2124703) analyzed: thin client on the EdgeUpdate
+    infrastructure (MicrosoftEdgeUpdateSetup.exe, Global\EdgeUpdate,
+    needsadmin=prefers), Windows Update fallback strings present
+    (WUZDPBlocked et al.) so update-path-blocking machines surface
+    0x8004xxxx too; args via CommandLineToArgvW; CI's download intact
+    (no "corrupt bootstrapper" cause on our side). Standalone-installer
+    fallback surveyed but NOT added: no stable public URL found
+    (developer page JS-rendered, old fwlinks dead, not in the NuGet
+    nupkg) and Fixed Version is now 250 MB+; detection + invocation
+    fixes + manual URL + --server escape cover the documented surface.
+    FIXES: [Code] checks HKCU/HKCU32/HKLM32/HKLM64 (all registered
+    Integer constants in 6.7.1, verified at is-6_7_1) × four GUIDs,
+    runs the bootstrapper only when the runtime is really missing, with
+    the documented '/silent /install'; app.py does the same all-view
+    detection (views 0 + KEY_WOW64REG over HKLM + HKCU), runs '/silent
+    /install' with a 900 s timeout, and its failure message names the
+    internet requirement + the --server escape hatch.
 
 Owner status (2026-12-25): the first fresh run after the round-2
 rewrites went GREEN (all five jobs + release published) and the owner
@@ -269,11 +317,22 @@ installed it — the [Code] compiles and runs, closing battle log #11/#12/
 #13. The install then exposed the REAL bug (#14): missing `recursesubdirs`
 flag meant the `_internal` tree (python312.dll etc.) was never bundled,
 so the app could not load Python. That is now fixed and all AV-blame
-messaging is gone from the installer. A2 stays IN PROGRESS: one more
-fresh run is needed to republish with the recursesubdirs fix, then the
-owner re-installs to confirm Python loads. WebView2 0x80040c01 on the
-owner's box is a separate environmental issue, now handled with an
-explanation + retry + browser escape hatch.
+messaging is gone from the installer. #14's remaining open item (the
+WebView2 bootstrapper failing with 0x80040c01 on the owner's box) was
+then deep-dived per the owner ("give A one more go"): it is a widely
+documented bootstrapper failure (MS Q&A "80+ same question", MSFT-
+answered GitHub issues) and we found + fixed OUR two contributing
+bugs — an undocumented/mis-parsed bootstrapper command line (now the
+documented '/silent /install') and a registry check that missed the
+WOW6432Node view where a machine-wide runtime actually registers (now
+all views are checked in installer AND app, so a runtime that is
+present is detected and the bootstrapper is not run at all). A2 stays
+IN PROGRESS: one more fresh run is needed to republish with the
+recursesubdirs + WebView2 fixes, then the owner re-installs; expected
+result is the window opening on the owner's box (most Win10/11 boxes
+already carry the runtime). If the runtime is genuinely absent and the
+download is blocked on that box, the manual URL + --server escape hatch
+remain.
 
 Owner smoke test round 2 (2026-12-25, new installer): two more failures,
 both fixed (details in NOTES.md "round 2"): (1) "problem installing
@@ -723,9 +782,9 @@ documented if NOT.
 ## State snapshot
 
 - Server running :8321; DB 25 sources, 13,082,836 records.
-- main up to 8b4286b (A2 CI fixes: Inno constants/paths, AppImage
-  contract, gh release create). No tracked changes; internal docs
-  untracked (purge list, chunk H).
+- main up to 5090022 (recursesubdirs) + the #15 WebView2 deep-dive fixes
+  (all-view runtime detection + documented '/silent /install' in
+  installer AND app.py). Internal docs untracked (purge list, chunk H).
 - Fresh bundle built + verified (see chunk 0); old 00:03 build replaced.
   Upload landed + verified on release page (both assets, exact sizes).
   6.9 GB uncompressed copy stays on disk (owner decision: do not delete).
@@ -735,11 +794,14 @@ documented if NOT.
   release is published, BUT it is STALE — the tag app-2026-12-25 points
   at 8b4286b (pre-fixes), so the published Windows .exe is broken
   (corrupt 94 KB bootstrapper in {tmp} = the 1392 bug). All fixes are
-  on main now: be105cc (bootstrapper in {app} + Check + release
-  delete/recreate), fb18497 (dead fwlink → 2124703), and Copilot's
-  .iss size-check rewrites (d0dcd6b/7b0fd72 — AUDITED: only
-  packaging/CanOpener.iss touched, nothing else). Next: a fresh
-  workflow_dispatch run from main (7b0fd72) to republish, then certify
+  on main now: be105cc (bootstrapper in {app} + release
+  delete/recreate), fb18497 (dead fwlink → 2124703), 5107b78/a914fc1/
+  bc6fafb (the three [Code] compile fixes), 5090022 (recursesubdirs —
+  the _internal tree bundling bug), and the #15 deep-dive fixes
+  (all-view WebView2 detection + documented '/silent /install'; the
+  0x80040c01 was a known bootstrapper failure — incorrect parameters
+  + a registry view we never checked). Next: a fresh
+  workflow_dispatch run from current main to republish, then certify
   mac + windows as-installed (see A2.1); Linux partially verified
   headless on aarch64 here (boot/health/onboarding/statics/fresh-DB
   all pass). Release gate: mac + windows certified → go public.

@@ -1124,3 +1124,109 @@ runtime is still absent there. The installer now explains this, the app
 retries at launch, and the --server + browser escape hatch works
 without WebView2. If the bootstrapper keeps failing on that box, the
 manual download from the documented URL is the path.
+
+## 2026-12-25 (cont.) — 0x80040c01 deep dive (owner: "you are not the only one who runs into this") + both real bugs found and fixed
+
+Owner's directive: give Option A (keep the WebView2 window) one more go,
+with a deep dive into the 0x80040c01 bootstrapper failure, reading only
+current sources. The owner's hunch was right — 0x80040c01 is a well-known,
+widely documented WebView2 installer failure, with reports spanning 2020–
+2026 (MS Q&A thread 2379600 says "Same question: 80+").
+
+What the sources say (all verified 2026-12-25):
+- Microsoft's CURRENT official error-code table (support.microsoft.com
+  "Troubleshooting tips for installing and updating Microsoft Edge",
+  the page the WebView2 download page itself links for "installation
+  issues and error codes"): 0x80070057 = "invalid parameters during
+  installation or update"; 0x8004xxxx (last four digits anything) =
+  "installation or update files are missing or corrupt"; 0x80040154 =
+  "Edge update service is missing or disabled"; plus access-denied,
+  DNS, proxy, wrong-date-time codes. So the official reading of
+  0x80040c01: the install payload was missing or unverifiable.
+- GitHub MicrosoftEdge/WebView2Feedback#1582 (MSFT member champnic):
+  "It looks like the error code 0x80040c01 can be due to INCORRECT
+  PARAMETERS when calling the installer." The OP's resolved case was
+  signature verification: the bootstrapper verifies its OWN signature,
+  and OVERWRITING the signature chain (re-signing) breaks it; adding a
+  signature (-as) is fine. (We never sign the bootstrapper, so that
+  cause does not apply to us — but it proves the bootstrapper
+  self-verifies and reports 0x80040c01 when it can't.)
+- GitHub MicrosoftEdge/WebView2Feedback#555 (silent-mode failures, MSFT
+  involved): the bootstrapper's parameter parsing is ORDER-SENSITIVE
+  and STRICT — "requires the /silent parameter to be first", "any
+  parameter occurring after /install can cause this error", MSFT: "the
+  order of the parameters needs to match what's described in the docs"
+  (docs command: MicrosoftEdgeWebview2Setup.exe /silent /install).
+  Same error family: 0x80040c01, 0x80040719, 0x80070057.
+- ittrip (2025-12-21, LTSC-focused): GPO angle —
+  HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate (InstallDefault,
+  Install{F3017226-...}) can block the runtime install; the MSIX
+  dependency path fails on LTSC without App Installer; "avoid
+  re-packaging or re-signing the runtime installer".
+
+Our two real bugs (found by checking the CURRENT official docs,
+updated 2026-10-02, against our code):
+1. Invocation. The installer ran the bootstrapper with
+  '--silent --major-version-only --accept-license-terms' and app.py
+  with '--major-version-only --accept-license-terms'. Neither is the
+  documented form (/silent /install, single dash, that order, only
+  those two flags), and --major-version-only / --accept-license-terms
+  are NOT documented anywhere in the WebView2 ecosystem (zero search
+  hits) — undocumented flags to a strict, order-sensitive parser =
+  exactly the "incorrect parameters" cause MSFT named for 0x80040c01.
+  It also explains the owner's screenshot: --silent not honored → the
+  bootstrapper's own progress UI appeared, then failed.
+2. Detection. The current docs state that on 64-bit Windows the
+  per-machine runtime registers pv under
+  HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-
+  FE2A-4295-8BDF-00C3A9A7E4C5} — the 32-bit view — while per-user
+  installs register under HKCU. Microsoft's own deployment sample
+  (WebView2Samples, WV2DeploymentWiXCustomActionSample) confirms it:
+  RegistrySearch Root="HKLM" Win64="no". We checked only the native
+  64-bit HKLM view + HKCU, so a machine-wide runtime (present on most
+  Win10/11 boxes — Win11 preinstalls it, Win10 gets it via Edge) was
+  invisible → the bootstrapper ran even though the runtime was there,
+  and failed. (Commit 46b186a had "fixed" app.py in the opposite
+  direction of what the docs say; the docs' current wording wins — and
+  now every view is checked, so it works whichever view the runtime
+  lands in.)
+
+Bootstrapper binary analysis (downloaded the exact file CI ships, same
+fwlink LinkId=2124703 — 1,997,576 bytes, PE32 GUI, intact):
+- It is a thin client on the EdgeUpdate infrastructure:
+  MicrosoftEdgeUpdate.exe / MicrosoftEdgeUpdateSetup.exe, the
+  Global\EdgeUpdate lock, and the needsadmin=prefers query with
+  appguid {F3017226-...}; elevated → per-machine install, non-elevated
+  → per-user (docs: a per-user install is auto-replaced by per-machine
+  if a per-machine Edge Updater is in place).
+- Windows Update fallback paths are present in the strings
+  (WUInstallTimeout, WUZDPBlocked, WUUpdateCheckTimeout,
+  windowsupdate_zdp) — machines that block the update paths (GPO/WSUS/
+  AV) can therefore surface 0x8004xxxx-family failures, matching the
+  official "missing or corrupt files" reading when the runtime payload
+  cannot be fetched.
+- Args parsed via CommandLineToArgvW; no flag names in the strings
+  (the table is compiled in), so the docs are the authority: /silent
+  /install.
+
+Also surveyed (current docs, 2026-10/2026-09): Evergreen Standalone
+Installer (offline-capable, "most reliable for no-internet devices")
+and Fixed Version runtime (now 250 MB+ — not viable for our package).
+No stable public URL for the standalone installer was found (the
+developer page is JS-rendered; old fwlinks redirect to Bing; the
+Microsoft.Web.WebView2 NuGet nupkg does not ship it), so it is NOT
+bundled this round — the detection + invocation fixes + manual URL +
+--server escape hatch cover the documented failure surface, and the
+standalone can be added later if the owner's box still fails.
+
+Fixes in:
+- CanOpener.iss [Code]: HaveWebView2Runtime now checks HKCU, HKCU32,
+  HKLM32 AND HKLM64 (all four are registered Integer constants in Inno
+  6.7.1 — verified at tag is-6_7_1) × all four GUIDs; the bootstrapper
+  runs ONLY when the runtime is really missing; invocation is the
+  documented '/silent /install'.
+- app.py _ensure_webview2: same all-view detection (winreg views 0 +
+  KEY_WOW64REG over HKLM + HKCU × four GUIDs); invocation '/silent
+  /install' with a 900 s timeout so a blocked download can't hang
+  startup; the failure message now names the internet requirement and
+  the --server escape hatch.
