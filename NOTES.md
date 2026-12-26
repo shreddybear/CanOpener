@@ -1429,3 +1429,61 @@ exit in <1 s, port released, DB closed and re-openable (12 tables),
 shutdown logged. (The earlier "exited cleanly" results from wrapper
 scripts were FALSE POSITIVES — the wrapper had crashed at import; lesson:
 verify the server actually started before trusting an exit.)
+
+## 2026-12-26 (cont.) — the error log earned its keep: window mode died on winreg.KEY_WOW64REG
+
+Owner's box, build 0e47876: `--server` runs fine, the window dies, and the
+new canopener-error.log named the cause in one line:
+
+    AttributeError: module 'winreg' has no attribute 'KEY_WOW64REG'.
+    Did you mean: 'KEY_WOW64_32KEY'?
+
+My #15 all-view runtime detection (b67bfc3) used a constant name that does
+not exist in Python's winreg module. run_window calls _ensure_webview2()
+first thing, so every launch of that build crashed at the registry probe —
+before the runtime check, before the bootstrapper, before anything.
+--server never calls _ensure_webview2, which is exactly why the server
+worked and the window didn't. (Before #15 the older single-view detection
+at least ran; the "fix" was a typo-grade regression the owner hit first.)
+Fixed: winreg.KEY_WOW64_32KEY — the documented name (setuptools itself
+uses it). The MessageBox + error log from #16 did the job they were built
+for: instead of guessing at 0x80040C01 again, the cause was one paste.
+
+## 2026-12-26 (cont.) — Sources screen smarts: no re-downloads, installed-method highlight, refresh-safe
+
+Owner: "the sources screen needs some smarts about not re-download files —
+maybe also a highlight on the currently installed method ... if there is
+nothing installed there is no highlight. What happens when someone
+refreshes while there is downloads in progress. I keep saying gold. I want
+you to do what is right with colour."
+
+- Install provenance per source: new sources.install_method column
+  (schema + ALTER migration for existing DBs). Prebuilt ingest writes
+  'prebuilt'; official ingest writes 'official'; live needs no column —
+  live data is what it is: on_demand records.
+- /api/data now reports per source: install_method, local_records
+  (existing), live_records (on_demand count).
+- Start does not re-download: the install endpoint pre-checks each
+  selected source — records present + installed via the selected method =
+  skipped (logged to console + canopener-data-install.log, shown in the
+  progress line and the finished summary). A source the user picks again
+  is fetched once, not every click. When nothing is new the button says
+  "Reinstall — N installed" and that click sends force=true (explicit
+  choice, no silent magic).
+- Highlight: the method chip that actually has local data gets a check +
+  the theme's success green (--ok / new --ok-soft per theme). Deliberately
+  NOT gold: green is the existing "good/installed" colour in all three
+  themes and the selected-method blue stays distinct from installed-green.
+  Nothing installed = no highlight.
+- Refresh mid-download: showData() now re-checks /api/data/status after
+  rendering — a running job re-attaches to the live progress bar (the job
+  lives in the server, never in the page), a pre-flight refusal shows its
+  message. The Start button is disabled while a job runs and dmStart
+  refuses a second start; boot logs a line when a background install is
+  in progress so it is never invisible.
+Verified (Flask test client, .venv python): /api/data fields; all-installed
+start → jobs:0 + skipped list, no thread; mixed start → pre-skipped source
+carried into the job, fresh source attempted; force=true → re-queued with
+no skips; official-route skip for an official-installed source. JS
+re-checked line by line (no node in this env); backticks balanced; Python
+compiles clean.

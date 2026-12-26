@@ -131,9 +131,10 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
             con.execute(
                 """
                 INSERT INTO sources (source_id, display_name, source_class, live_url, mirror_url,
-                                     license, tos_notes, records_total, last_ingest_at, status)
-                SELECT source_id, display_name, source_class, live_url, mirror_url, license,
-                       tos_notes, records_total, now(), 'active'
+                                     license, tos_notes, records_total, last_ingest_at, status,
+                                     install_method)
+                SELECT source_id, display_name, source_class, live_url, mirror_url,
+                       license, tos_notes, records_total, now(), 'active', 'prebuilt'
                 FROM piece.sources
                 ON CONFLICT (source_id) DO UPDATE SET
                   display_name = EXCLUDED.display_name,
@@ -143,7 +144,8 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
                   license = EXCLUDED.license,
                   tos_notes = EXCLUDED.tos_notes,
                   records_total = EXCLUDED.records_total,
-                  last_ingest_at = EXCLUDED.last_ingest_at
+                  last_ingest_at = EXCLUDED.last_ingest_at,
+                  install_method = 'prebuilt'
                 """
             )
             con.execute("COMMIT")

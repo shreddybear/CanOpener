@@ -84,7 +84,7 @@ real .ico; ships logo.ico, PNG stays for GTK/Qt backends).
 Remaining: in-app first-run screen (the three options), app-side
 bundle download with progress, README bundle/Update/live section.
 
-## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#18 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes + the no-console silent-death fixes for --server/window + the prebuilt reachability probe / honest progress + the pieces.json tag fix; the pieces are confirmed ON the data-2026-12-23 release — nothing to upload); one more fresh run, then the owner re-installs + re-tests with the data release reachable, 2026-12-26]
+## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#19 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes + the no-console silent-death fixes for --server/window + the prebuilt reachability probe / honest progress + the pieces.json tag fix + the winreg.KEY_WOW64REG→KEY_WOW64_32KEY window-launch crash fix + Sources-screen smarts: no re-download / installed-method highlight / refresh-safe progress; the pieces are confirmed ON the data-2026-12-23 release — nothing to upload); one more fresh run, then the owner re-installs + re-tests with the data release reachable, 2026-12-26]
 
 Owner decision 4 (2026-12-23): non-git users get BOTH the GitHub release
 ZIP and double-click installers — Windows .exe, Mac .dmg, Linux
@@ -909,7 +909,7 @@ documented if NOT.
 ## State snapshot
 
 - Server running :8321; DB 25 sources, 13,082,836 records.
-- main up to the #18 pieces.json tag fix (2026-12-26): #15 WebView2
+- main up to the #19 fixes (2026-12-26): #15 WebView2
   deep-dive (all-view detection + '/silent /install'), #16 no-console
   silent-death fixes (--server reuse/LAN-fallback/DB-lock message +
   server note file + error MessageBox), #17 prebuilt reachability probe
@@ -917,8 +917,15 @@ documented if NOT.
   2026-12-23 → data-2026-12-23 (the real data release; the 25 pieces
   are confirmed ON it — 25/25 names + exact sizes + a sha256 spot
   check — so nothing needed uploading; the earlier "pieces never
-  uploaded" claim was wrong and is corrected in NOTES #18). Internal
-  docs untracked (purge list, chunk H).
+  uploaded" claim was wrong and is corrected in NOTES #18), A2.2
+  graceful Stop from the web UI (0508e23), #19 winreg.KEY_WOW64REG→
+  KEY_WOW64_32KEY (the owner's canopener-error.log named it: window
+  mode crashed at the #15 runtime probe on every launch) +
+  Sources-screen smarts (per-source install_method; Start skips
+  already-installed sources instead of re-downloading; installed-method
+  chip highlight in the theme green, not gold; refresh mid-download
+  re-attaches the progress bar). Internal docs untracked (purge list,
+  chunk H).
 - Fresh bundle built + verified (see chunk 0); old 00:03 build replaced.
   Upload landed + verified on release page (both assets, exact sizes).
   6.9 GB uncompressed copy stays on disk (owner decision: do not delete).

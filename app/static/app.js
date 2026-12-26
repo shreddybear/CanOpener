@@ -1014,6 +1014,14 @@ const DM_COLOR = {
   lobbying_mcr: "#79c0ff", elections: "#ffa657", elections_results: "#ffa657", corp: "#a5b4c4",
 };
 
+// which install methods already have local data for a source
+function dmHasData(s, m) {
+  if (m === "prebuilt") return s.install_method === "prebuilt" && s.local_records > 0;
+  if (m === "official") return s.install_method === "official" && s.local_records > 0;
+  if (m === "live") return (s.live_records || 0) > 0;
+  return false;
+}
+
 async function showData() {
   DM = await api("/api/data");
   DM_MODE = {};
@@ -1030,6 +1038,18 @@ async function showData() {
   dmWire();
   dmRender();
   $("onboard").classList.remove("hidden");
+  // Re-attach to an install that is already running (the page was reloaded
+  // mid-download): the job lives on the server, so resume the progress UI.
+  try {
+    const st = await api("/api/data/status");
+    if (st.state === "running") {
+      dmProgress();
+    } else if (st.state === "error" && st.error) {
+      $("dm-prog").classList.remove("hidden");
+      $("dm-fill").style.width = "0%";
+      $("dm-prog-msg").textContent = "Not started: " + st.error;
+    }
+  } catch {}
 }
 
 function dmWire() {
@@ -1094,14 +1114,18 @@ function dmRender() {
     .map((s) => {
       const m = DM_MODE[s.id];
       const note = s.note + (s.live ? "" : " · no live portal");
-      const localBit = s.local_records ? ` · ${s.local_records.toLocaleString()} local` : "";
+      const localBit = s.local_records ? ` <span class="dm-local">· ${s.local_records.toLocaleString()} local</span>` : "";
+      const chip = (mm, label, extra) => {
+        const have = dmHasData(s, mm);
+        return `<button data-s="${s.id}" data-m="${mm}" class="${m === mm ? "on" : ""}${have ? " have" : ""}" ${extra || ""}>${have ? "✓ " : ""}${label}</button>`;
+      };
       return `<tr>
         <td><span class="dm-dot" style="background:${DM_COLOR[s.id] || "#a5b4c4"}"></span><b>${esc(s.name)}</b>
           <div class="dm-note">${esc(note)}${localBit}</div></td>
         <td><span class="dm-seg">
-          <button data-s="${s.id}" data-m="prebuilt" class="${m === "prebuilt" ? "on" : ""}">Prebuilt</button>
-          <button data-s="${s.id}" data-m="official" class="${m === "official" ? "on" : ""}" ${s.official ? "" : "disabled title='no official bulk fetch for this source'"}>Official</button>
-          <button data-s="${s.id}" data-m="live" class="${m === "live" ? "on" : ""}" ${s.live ? "" : "disabled title='no live portal'"}>Live</button>
+          ${chip("prebuilt", "Prebuilt")}
+          ${chip("official", "Official", s.official ? "" : "disabled title='no official bulk fetch for this source'")}
+          ${chip("live", "Live", s.live ? "" : "disabled title='no live portal'")}
         </span></td>
       </tr>`;
     })
@@ -1113,17 +1137,34 @@ function dmRender() {
     })
   );
 
-  const nPre = srcs.filter((s) => DM_MODE[s.id] === "prebuilt").length;
-  const nOff = srcs.filter((s) => DM_MODE[s.id] === "official").length;
-  $("dm-start").textContent = nPre + nOff ? `Start — ${nPre} Prebuilt${nOff ? ` + ${nOff} Official` : ""}` : "Start — live only";
+  // the button says what will actually be downloaded: a source that is
+  // already installed via its selected method is skipped, not re-fetched
+  const wantPre = srcs.filter((s) => DM_MODE[s.id] === "prebuilt");
+  const wantOff = srcs.filter((s) => DM_MODE[s.id] === "official");
+  const newPre = wantPre.filter((s) => !dmHasData(s, "prebuilt")).length;
+  const newOff = wantOff.filter((s) => !dmHasData(s, "official")).length;
+  const newTotal = newPre + newOff;
+  const already = wantPre.length + wantOff.length - newTotal;
+  let label;
+  if (newTotal > 0) label = `Start — ${newTotal} to download${already ? ` · ${already} installed` : ""}`;
+  else if (wantPre.length + wantOff.length > 0) label = `Reinstall — all ${wantPre.length + wantOff.length} installed`;
+  else label = "Start — live only";
+  $("dm-start").textContent = label;
 }
 
 async function dmStart() {
+  if (DM_TIMER) {
+    toast("an install is already running in the background");
+    return;
+  }
   const modes = {};
   (DM.sources || []).forEach((s) => (modes[s.id] = DM_MODE[s.id]));
+  // "Reinstall" is how you download again: when nothing is new, force it
+  const download = (DM.sources || []).filter((s) => DM_MODE[s.id] === "prebuilt" || DM_MODE[s.id] === "official");
+  const fresh = download.filter((s) => !dmHasData(s, DM_MODE[s.id])).length;
   let st;
   try {
-    st = await api("/api/data/install", { method: "POST", body: { modes } });
+    st = await api("/api/data/install", { method: "POST", body: { modes, force: fresh === 0 && download.length > 0 } });
   } catch (e) {
     toast("Data install failed to start: " + e.message);
     return;
@@ -1139,6 +1180,13 @@ async function dmStart() {
     return;
   }
   if (st.jobs === 0 || st.total === 0) {
+    if (st.skipped && st.skipped.length) {
+      clog(`data: nothing to download — ${st.skipped.length} source(s) already installed`, "info");
+      $("dm-prog").classList.remove("hidden");
+      $("dm-fill").style.width = "0%";
+      $("dm-prog-msg").textContent = `Nothing to download — ${st.skipped.length} source(s) already installed. Start says "Reinstall" when you want to fetch them again.`;
+      return;
+    }
     dmFinish();
     return;
   }
@@ -1161,6 +1209,7 @@ function dmProgress() {
   $("dm-prog").classList.remove("hidden");
   $("dm-fill").style.width = "0%";
   $("dm-prog-msg").textContent = "Running in the background — the app keeps working.";
+  $("dm-start").disabled = true;
   if (DM_TIMER) clearInterval(DM_TIMER);
   DM_TIMER = setInterval(dmPollProgress, 1500);
   dmPollProgress();
@@ -1188,17 +1237,23 @@ async function dmPollProgress() {
     // the bar counts attempts, not successes — say out loud what failed
     bits.push(`${st.failed.length} failed: ${st.failed.map((f) => f.id).join(", ")}`);
   }
+  if (st.skipped && st.skipped.length) {
+    bits.push(`${st.skipped.length} skipped (already installed)`);
+  }
   bits.push((st.percent || 0) + "%");
   $("dm-prog-msg").textContent = bits.filter(Boolean).join(" · ");
   if (st.state === "done") {
     clearInterval(DM_TIMER); DM_TIMER = null;
+    $("dm-start").disabled = false;
     const failed = (st.failed || []).map((f) => f.id).join(", ");
-    clog(`data install: ${(st.done || []).length} source(s) installed, ${(st.records || 0).toLocaleString()} records${failed ? " · failed: " + failed : ""}`, failed ? "warn" : "ok");
+    const skipped = (st.skipped || []).length;
+    clog(`data install: ${(st.done || []).length} source(s) installed, ${(st.records || 0).toLocaleString()} records${skipped ? ` · ${skipped} skipped (already installed)` : ""}${failed ? " · failed: " + failed : ""}`, failed ? "warn" : "ok");
     localStorage.setItem("canopener.onboarded", "1");
-    $("dm-prog-msg").textContent = `Done — ${(st.records || 0).toLocaleString()} records installed${failed ? " · failed: " + failed : ""}`;
+    $("dm-prog-msg").textContent = `Done — ${(st.records || 0).toLocaleString()} records installed${skipped ? ` · ${skipped} skipped` : ""}${failed ? " · failed: " + failed : ""}`;
     setTimeout(() => location.reload(), 1200);
   } else if (st.state === "error") {
     clearInterval(DM_TIMER); DM_TIMER = null;
+    $("dm-start").disabled = false;
     $("dm-prog-msg").textContent = "That didn't work: " + (st.error || "unknown error");
   }
 }
@@ -1215,6 +1270,11 @@ async function dmPollProgress() {
   if (h && h.records === 0 && !localStorage.getItem("canopener.onboarded")) {
     showData().catch((e) => clog("data screen failed: " + e.message, "err"));
   }
+  // A download may be in flight even when records exist yet — surface it.
+  try {
+    const st = await api("/api/data/status");
+    if (st.state === "running") clog(`data install in progress: ${st.source || ""} ${st.percent || 0}% — running in the background`, "info");
+  } catch {}
   await loadSources().catch(() => {});
   await loadGroups().catch(() => {});
   await doSearch().catch(() => {});
