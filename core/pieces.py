@@ -152,6 +152,16 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
         except Exception:
             con.execute("ROLLBACK")
             raise
+        from . import db as dbmod
+
+        # keep the entity-name index current from the piece's own mentions
+        # (small diff, not a full re-scan — this runs once per piece)
+        dbmod._ensure_entity_norms(con)
+        con.execute(
+            "INSERT INTO entity_norms "
+            "SELECT DISTINCT em.entity_norm FROM piece.entity_mentions em "
+            "EXCEPT SELECT entity_norm FROM entity_norms"
+        )
     finally:
         con.execute("DETACH piece")
     return con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [source_id]).fetchone()[0]

@@ -78,7 +78,6 @@ class LobbyingRegConnector(ConnectorBase):
 
         df = pd.DataFrame(index=p.index)
         df["_reg"] = p[reg]
-        df["_title"] = "Lobbying registration: " + (firm.replace("", "x") if isinstance(firm, pd.Series) else "")
         # firm may be empty Series when column missing
         df["_title"] = "Lobbying registration: " + firm.fillna("").where(firm != "", client.fillna("")).fillna("")
         df["_client"] = client

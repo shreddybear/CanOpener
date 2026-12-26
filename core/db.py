@@ -44,6 +44,49 @@ def ensure_default_policy(con: duckdb.DuckDBPyConnection) -> None:
         )
 
 
+def entity_norms_count(con: duckdb.DuckDBPyConnection) -> int:
+    """Row count of the entity_norms table; -1 if the table does not exist."""
+    try:
+        return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
+    except duckdb.Error:
+        return -1
+
+
+def sync_entity_norms(con: duckdb.DuckDBPyConnection) -> int:
+    """Keep entity_norms (distinct entity norms) current with entity_mentions.
+
+    The search engine resolves entity names against this small table instead
+    of the full mention table. Call after any path that inserts mentions
+    (prebuilt piece, official fetch, live cache, update). Idempotent.
+    """
+    _ensure_entity_norms(con)
+    con.execute(
+        "INSERT INTO entity_norms "
+        "SELECT DISTINCT entity_norm FROM entity_mentions "
+        "EXCEPT SELECT entity_norm FROM entity_norms"
+    )
+    return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
+
+
+def _ensure_entity_norms(con: duckdb.DuckDBPyConnection) -> None:
+    con.execute("CREATE TABLE IF NOT EXISTS entity_norms (entity_norm VARCHAR NOT NULL)")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_entity_norms ON entity_norms(entity_norm)")
+
+
+def add_entity_norms(con: duckdb.DuckDBPyConnection, norms: list[str]) -> None:
+    """Add a known set of norms (e.g. from a small live-cache insert) without
+    re-scanning the mention table."""
+    if not norms:
+        return
+    _ensure_entity_norms(con)
+    for n in dict.fromkeys(norms):  # dedupe, keep order
+        con.execute(
+            "INSERT INTO entity_norms SELECT ? "
+            "WHERE NOT EXISTS (SELECT 1 FROM entity_norms WHERE entity_norm = ?)",
+            [n, n],
+        )
+
+
 def sources_summary(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     return con.execute(
         """

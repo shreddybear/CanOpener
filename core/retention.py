@@ -23,7 +23,7 @@ def rule_predicate(rule: str, value: int | None) -> str:
     if rule == "days_from_capture":
         return f"capture_date < (now() - INTERVAL '{int(value)} days')"
     if rule == "one_shot":
-        days = int(value) if value else 30
+        days = int(value) if value is not None else 30
         return f"(fetch_method IN ('on_demand','user_supplied') AND capture_date < (now() - INTERVAL '{days} days'))"
     raise ValueError(f"unknown rule: {rule}")
 
@@ -66,33 +66,43 @@ def winning_policy(con: duckdb.DuckDBPyConnection) -> dict:
     return best
 
 
-def affected_predicate(con: duckdb.DuckDBPyConnection) -> str:
+def affected_predicate(con: duckdb.DuckDBPyConnection) -> tuple[str, list]:
+    """DELETE-driving predicate for the armed policy, as (sql, params).
+
+    scope_ref comes from free text in the Policies UI and the server binds to
+    the LAN, so it is bound as a parameter — never spliced into the SQL.
+    """
     pol = winning_policy(con)
     base = rule_predicate(pol["rule"], pol["value"])
+    params: list = []
     if pol["scope"] == "source" and pol["scope_ref"]:
-        base = f"(source_id = '{pol['scope_ref']}') AND ({base})"
+        base = "(source_id = ?) AND (" + base + ")"
+        params.append(pol["scope_ref"])
     if pol["scope"] in ("search", "group") and pol["scope_ref"]:
-        base = f"(record_id IN (SELECT record_id FROM group_members WHERE group_id = '{pol['scope_ref']}')) AND ({base})"
-    return f"({base}) AND keep_flag = FALSE AND record_id NOT IN (SELECT record_id FROM purge_marks)"
+        base = "(record_id IN (SELECT record_id FROM group_members WHERE group_id = ?)) AND (" + base + ")"
+        params.append(pol["scope_ref"])
+    return (
+        f"({base}) AND keep_flag = FALSE AND record_id NOT IN (SELECT record_id FROM purge_marks)",
+        params,
+    )
 
 
 def dry_run(con: duckdb.DuckDBPyConnection) -> dict:
-    pred = affected_predicate(con)
+    pred, params = affected_predicate(con)
     row = con.execute(
-        f"SELECT COUNT(*), COALESCE(SUM(amount),0) FROM records WHERE {pred}"
+        f"SELECT COUNT(*), COALESCE(SUM(amount),0) FROM records WHERE {pred}", params
     ).fetchone()
     return {"policy": winning_policy(con), "records_to_remove": row[0], "amount_affected": float(row[1] or 0)}
 
 
 def mark(con: duckdb.DuckDBPyConnection) -> int:
-    pred = affected_predicate(con)
+    pred, params = affected_predicate(con)
     pol = winning_policy(con)
     con.execute(
-        f"""
-        INSERT INTO purge_marks (record_id, policy_id, marked_at)
-        SELECT record_id, '{pol['policy_id']}', now() FROM records WHERE {pred}
-        ON CONFLICT (record_id) DO NOTHING
-        """
+        "INSERT INTO purge_marks (record_id, policy_id, marked_at) "
+        f"SELECT record_id, ?, now() FROM records WHERE {pred} "
+        "ON CONFLICT (record_id) DO NOTHING",
+        [pol["policy_id"]] + params,
     )
     return con.execute("SELECT COUNT(*) FROM purge_marks").fetchone()[0]
 

@@ -9,14 +9,23 @@ the already-indexed elections + lobbying data (no new data):
   * duplicate_donors — same postal code + same amount paid by several different
     names (coordination / shared-address patterns), plus one name across several
     postal codes.
-  * anomalies — contributions over the individual maximum, and identical-amount
+  * anomalies — contributions over the applicable maximum (individual: the
+    individual max; organization: the organization max), and identical-amount
     patterns across many distinct donors.
+
+Donor reports cover both individual contributors (role 'contributor') and
+organizational donors (role 'contributor_organization') — corporate and union
+donors are in scope everywhere.
 """
 from __future__ import annotations
 
 import duckdb
 
 MAX_INDIVIDUAL = 1750.0
+MAX_ORGANIZATION = 5000.0
+
+# every donor role worth reporting: individuals + organizations
+DONOR_ROLES = ("contributor", "contributor_organization")
 
 
 def lobbyist_donor_xref(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list[dict]:
@@ -26,7 +35,7 @@ def lobbyist_donor_xref(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list
         WITH d AS (
           SELECT em.entity_norm, count(*) rec, coalesce(sum(r.amount), 0) total
           FROM entity_mentions em JOIN records r ON r.record_id = em.record_id
-          WHERE r.source_id = 'elections' AND em.role = 'contributor'
+          WHERE r.source_id = 'elections' AND em.role IN ('contributor', 'contributor_organization')
           GROUP BY em.entity_norm
         ),
         l AS (
@@ -55,9 +64,9 @@ def duplicate_donors(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list[di
         WITH c AS (
           SELECT json_extract_string(extra, '$.contributor_postal') postal,
                  json_extract_string(extra, '$.party') party,
-                 amount, em.entity_norm donor
-          FROM entity_mentions em JOIN records r ON r.record_id = em.record_id
-          WHERE r.source_id = 'elections' AND em.role = 'contributor'
+                  amount, em.entity_norm donor
+           FROM entity_mentions em JOIN records r ON r.record_id = em.record_id
+           WHERE r.source_id = 'elections' AND em.role IN ('contributor', 'contributor_organization')
         )
         SELECT postal, party, amount, count(DISTINCT donor) names,
                string_agg(DISTINCT donor, ', ') donors
@@ -87,7 +96,7 @@ def name_variant_donors(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list
         WITH c AS (
           SELECT em.entity_norm donor, json_extract_string(extra, '$.contributor_postal') postal
           FROM entity_mentions em JOIN records r ON r.record_id = em.record_id
-          WHERE r.source_id = 'elections' AND em.role = 'contributor'
+          WHERE r.source_id = 'elections' AND em.role IN ('contributor', 'contributor_organization')
         )
         SELECT donor, count(DISTINCT postal) postals, string_agg(DISTINCT postal, ', ') postal_list,
                count(*) payments
@@ -106,21 +115,27 @@ def name_variant_donors(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list
 
 
 def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list[dict]:
-    """Contributions over the individual maximum, plus identical-amount patterns
-    (the same unusual amount paid by many distinct donors)."""
+    """Contributions over the applicable maximum (individual vs organization),
+    plus identical-amount patterns (the same unusual amount paid by many distinct
+    donors)."""
     over = con.execute(
         """
         SELECT em.entity_norm, em.entity_raw, r.amount,
                json_extract_string(r.extra, '$.party') party,
                json_extract_string(r.extra, '$.electoral_event') event, r.record_date
         FROM entity_mentions em JOIN records r ON r.record_id = em.record_id
-        WHERE r.source_id = 'elections' AND em.role = 'contributor' AND r.amount > ?
+        WHERE r.source_id = 'elections'
+          AND em.role IN ('contributor', 'contributor_organization')
+          AND (
+            (em.role = 'contributor' AND r.amount > ?)
+            OR (em.role = 'contributor_organization' AND r.amount > ?)
+          )
           AND em.entity_norm NOT ILIKE 'contributions of %'
           AND em.entity_norm NOT ILIKE '%ou moins%'
         ORDER BY r.amount DESC
         LIMIT ?
         """,
-        [MAX_INDIVIDUAL, limit],
+        [MAX_INDIVIDUAL, MAX_ORGANIZATION, limit],
     ).fetchall()
     over_max = [
         {
@@ -135,13 +150,13 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list[dict]:
         WITH c AS (
           SELECT amount, em.entity_norm donor
           FROM entity_mentions em JOIN records r ON r.record_id = em.record_id
-          WHERE r.source_id = 'elections' AND em.role = 'contributor'
+          WHERE r.source_id = 'elections' AND em.role IN ('contributor', 'contributor_organization')
         )
         SELECT amount, count(DISTINCT donor) donors, count(*) payments
         FROM c
         GROUP BY amount
         HAVING count(DISTINCT donor) >= 5
-        ORDER BY (amount NOT IN (1, 5, 10, 25, 50, 100, 250, 500, 1000, 1750)) DESC, donors DESC
+        ORDER BY (amount NOT IN (1, 5, 10, 25, 50, 100, 250, 500, 1000, 1750, 5000)) DESC, donors DESC
         LIMIT ?
         """,
         [limit],

@@ -63,9 +63,6 @@ class BillsConnector(ConnectorBase):
                     continue
                 long_title = (b.get("LongTitleEn") or "").strip()
                 short_title = (b.get("ShortTitleEn") or "").strip()
-                title = f"Bill {code} ({ps}): {short_title or long_title}"
-                if short_title and long_title and short_title.lower() not in long_title.lower():
-                    title = f"{short_title} ({long_title})"
                 title = f"Bill {code} ({ps})"
                 if short_title:
                     title += f": {short_title}"

@@ -121,8 +121,15 @@ CREATE TABLE IF NOT EXISTS watch_hits (
     notified BOOLEAN DEFAULT FALSE
 );
 
+-- distinct entity names (about 1% of the mention rows) that entity search
+-- resolves against instead of scanning entity_mentions per query
+CREATE TABLE IF NOT EXISTS entity_norms (
+    entity_norm VARCHAR NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_watch_hits_watch ON watch_hits(watch_id);
 CREATE INDEX IF NOT EXISTS idx_watch_hits_rec ON watch_hits(record_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entity_norms ON entity_norms(entity_norm);
 
 CREATE INDEX IF NOT EXISTS idx_records_date ON records(record_date);
 CREATE INDEX IF NOT EXISTS idx_records_source ON records(source_id);

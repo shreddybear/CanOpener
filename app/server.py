@@ -210,6 +210,21 @@ def _seed_sources(db_path: str) -> None:
     con.close()
 
 
+def _entity_norms_warmup(db_path: str) -> None:
+    """Fill the entity_norms table in the background so the first entity
+    search does not pay the one-time distinct scan. Searches still work
+    while this runs (they fall back to the mention table until it lands)."""
+    try:
+        con = dbmod.open_db(db_path)
+        try:
+            if dbmod.entity_norms_count(con) in (0, -1):
+                dbmod.sync_entity_norms(con)
+        finally:
+            con.close()
+    except Exception:
+        pass
+
+
 def create_app(db_path: str) -> Flask:
     app = Flask(__name__, static_folder="static", static_url_path="")
     con = dbmod.open_db(db_path)
@@ -224,6 +239,7 @@ def create_app(db_path: str) -> Flask:
     con.close()
     _seed_sources(db_path)
     threading.Thread(target=_scheduler_loop, args=(db_path,), daemon=True).start()
+    threading.Thread(target=_entity_norms_warmup, args=(db_path,), daemon=True).start()
 
     @app.route("/")
     def index():
@@ -367,6 +383,7 @@ def create_app(db_path: str) -> Flask:
         retention.seed_live_retention_policy(con)
         rows_out = []
         inserted = 0
+        new_norms: set = set()
         started = con.execute("SELECT now()").fetchone()[0]
         with _LOCK:
             for c in cards:
@@ -395,6 +412,7 @@ def create_app(db_path: str) -> Flask:
                         ],
                     )
                     for norm, raw, role in live_mod.entities_for(section, c):
+                        new_norms.add(norm)
                         con.execute(
                             "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
                             [rid, norm, raw, "org" if role in ("supplier", "institution", "recipient", "program", "corporation") else "person", role],
@@ -415,6 +433,8 @@ def create_app(db_path: str) -> Flask:
                         ),
                     }
                 )
+        if inserted:
+            dbmod.add_entity_norms(con, sorted(new_norms))
         con.execute(
             "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = 'ati') WHERE source_id = 'ati'"
         )
@@ -1274,6 +1294,7 @@ def create_app(db_path: str) -> Flask:
                         connector = registry.REGISTRY[sid](str(dest))
                         n = connector.ingest(con)["records_ingested"]
                         con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
+                        dbmod.sync_entity_norms(con)
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
                         recs = _DATA["records"] + n

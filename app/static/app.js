@@ -303,88 +303,41 @@ async function doSearch() {
     : (res.rows.length ? `<b>${res.rows.length}</b> records` : "No matches — try the <b>other</b> field (keyword finds mentions, entity finds involved people/orgs), broaden the dates, or check the Sources tab for what's actually in your local data.");
   renderRows(res.rows);
 
-  if ($("f-autolive").checked && (dsl.q || dsl.entity)) {
-    const missing = SOURCES.filter((s) =>
-      s.live && (s.live_count ?? 0) === 0 &&
-      (!SEL_SOURCES.size || SEL_SOURCES.has(s.source_id)));
-    if (missing.length) {
-      clog(`auto-live: ${missing.map((m) => m.source_id).join(", ")} have no local data — querying the official portal(s)…`, "warn");
-      const extra = [];
-      for (const s of missing) {
-        clog(`live: ${s.source_id}…`);
-        try {
-          const r = await api("/api/live/" + s.source_id, { method: "POST", body: { query: dsl.q || dsl.entity, consent: true } });
-          clog(`live: ${s.source_id} — ${r.fetched} results, ${r.cached} newly cached (one-shot retention: 30 d unless kept)`, "ok");
-          extra.push(...r.rows);
-        } catch (e) {
-          clog(`live: ${s.source_id} failed: ${e.message}`, "err");
-        }
+  // one search covers everything: sources set to Live (live-capable, no local
+  // data) are queried at their official portal in parallel, for the same
+  // selection — the Sources picker drives both local and live
+  const liveTargets = SOURCES.filter((s) =>
+    s.live && (s.live_count ?? 0) === 0 &&
+    (!SEL_SOURCES.size || SEL_SOURCES.has(s.source_id)));
+  if ($("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
+    clog(`live: querying ${liveTargets.length} official portal(s) in parallel — ${liveTargets.map((m) => m.source_id).join(", ")}`, "warn");
+    const t1 = performance.now();
+    const perSource = await Promise.all(liveTargets.map(async (s) => {
+      try {
+        const r = await api("/api/live/" + s.source_id, { method: "POST", body: { query: dsl.q || dsl.entity, consent: true } });
+        clog(`live: ${s.source_id} — ${r.fetched} results, ${r.cached} newly cached (one-shot retention: 30 d unless kept)`, "ok");
+        return r.rows;
+      } catch (e) {
+        clog(`live: ${s.source_id} failed: ${e.message}`, "err");
+        return [];
       }
-      if (extra.length) {
-        const seen = new Set(cur.rows.map((r) => r.record_id));
-        const merged = [...cur.rows, ...extra.filter((r) => !seen.has(r.record_id))];
-        renderRows(merged);
-        cur.rows = merged;
-        $("totals").innerHTML += ` · <b>${extra.length}</b> from live portal fetch`;
-      }
+    }));
+    clog(`live: portals done in ${Math.round(performance.now() - t1)} ms`, "ok");
+    const extra = [];
+    perSource.forEach((rows) => extra.push(...rows));
+    if (extra.length) {
+      const seen = new Set(cur.rows.map((r) => r.record_id));
+      const merged = [...cur.rows, ...extra.filter((r) => !seen.has(r.record_id))];
+      renderRows(merged);
+      cur.rows = merged;
+      $("totals").innerHTML += ` · <b>${extra.length}</b> from the live portal`;
     }
+  } else if (!$("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
+    $("totals").innerHTML += ` · ${liveTargets.length} live source(s) not searched — tick <b>auto-live</b> to query the official portal`;
   }
 }
 
 $("btn-search").addEventListener("click", () => doSearch().catch((e) => toast("Search failed: " + e.message)));
-$("btn-live").addEventListener("click", () => liveSearchFlow());
-
-async function liveSearchFlow() {
-  const srcId = SEL_SOURCES.size === 1 ? [...SEL_SOURCES][0] : null;
-  const q = ($("f-q").value.trim() || $("f-entity").value.trim());
-  if (!q) { toast("Type a keyword or entity first"); return; }
-  const sections = srcId ? [srcId] : ["grants", "travel", "contracts", "ati"];
-  const avail = sections.filter((s) => SOURCES.find((x) => x.source_id === s && x.live));
-  if (!avail.length) { toast("No live-searchable source selected"); return; }
-  const sec = avail.length === 1 ? avail[0] : await pickLiveSection(avail);
-  if (!sec) return;
-  const s = SOURCES.find((x) => x.source_id === sec);
-  modal(`<h3 style="margin-top:0">Live search — ${esc(s.live_name || sec)}</h3>
-    <p class="hint" style="margin-top:4px">This queries the <b>official government portal</b> now and caches up to ~30 results in your local database. Live fetches follow <b>one-shot retention</b>: they are removed automatically after 30 days unless you flag them <b>Keep</b> on the record report.</p>
-    <div class="kv"><span class="k">Query</span><span class="v">${esc(q)}</span></div>
-    <div class="row"><button class="primary" id="lv-go">Fetch live</button><button id="lv-no">Cancel</button></div>`);
-  $("lv-no").onclick = closeModal;
-  $("lv-go").onclick = async () => {
-    $("lv-go").disabled = true;
-    $("lv-go").textContent = "Fetching from portal…";
-    clog(`live: ${sec} — fetching from ${esc(s.live_name || "official portal")}…`);
-    try {
-      const r = await api("/api/live/" + sec, { method: "POST", body: { query: q, consent: true } });
-      clog(`live: ${sec} — ${r.fetched} results, ${r.cached} newly cached`, "ok");
-      closeModal();
-      if (!r.rows.length) { toast("No live results found"); return; }
-      renderRows(r.rows);
-      $("totals").innerHTML = `LIVE: <b>${r.fetched}</b> results from ${esc(s.live_name || sec)} · ${r.cached} newly cached (one-shot retention: auto-removed in 30 d unless kept)`;
-      cur.rows = r.rows;
-    } catch (e) {
-      clog(`live: ${sec} failed: ${e.message}`, "err");
-      closeModal();
-      toast("Live fetch failed: " + e.message);
-    }
-  };
-}
-
-function pickLiveSection(avail) {
-  return new Promise((resolve) => {
-    modal(`<h3 style="margin-top:0">Search which portal live?</h3>
-      ${avail.map((a, i) => {
-        const s = SOURCES.find((x) => x.source_id === a);
-        return `<div class="row"><label><input type="radio" name="lsec" value="${esc(a)}"> ${esc(s.live_name || a)}${s.live_count ? "" : " (no local data)"}</label></div>`;
-      }).join("")}
-      <div class="row" style="margin-top:14px"><button class="primary" id="ls-go">OK</button><button id="ls-no">Cancel</button></div>`);
-    $("ls-no").onclick = () => { closeModal(); resolve(null); };
-    $("ls-go").onclick = () => {
-      const v = document.querySelector("input[name=lsec]:checked")?.value;
-      closeModal();
-      resolve(v || null);
-    };
-  });
-}
 
 function entCell(ents) {
   if (!ents) return "";
@@ -1081,6 +1034,7 @@ function dmWire() {
   $("dm-filter").addEventListener("input", dmRender);
   $("dm-start").addEventListener("click", dmStart);
   $("dm-later").addEventListener("click", dmSkip);
+  $("dm-keep").addEventListener("click", dmKeep);
   const bd = $("btn-data");
   if (bd) bd.addEventListener("click", () => showData().catch((e) => toast(e.message)));
 }
@@ -1216,7 +1170,13 @@ async function dmStart() {
 function dmSkip() {
   localStorage.setItem("canopener.onboarded", "1");
   $("onboard").classList.add("hidden");
-  clog("started live only — no bulk data", "ok");
+  clog("data setup deferred — nothing changed; return any time from the Sources tab", "ok");
+}
+
+function dmKeep() {
+  localStorage.setItem("canopener.onboarded", "1");
+  $("onboard").classList.add("hidden");
+  clog("left the data setup as is — no changes", "ok");
 }
 
 function dmFinish() {

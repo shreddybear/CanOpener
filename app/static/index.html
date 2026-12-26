@@ -75,12 +75,11 @@
       </select>
       <select id="f-group" title="Restrict to group"></select>
       <button id="btn-search" class="primary">Search</button>
-      <button id="btn-live" title="Fetch live from the official portal (consent-gated, cached locally, one-shot retention)">Search live portal</button>
       <button id="btn-csv" title="Export current results to CSV">CSV</button>
       <button id="btn-save" title="Save this search">Save</button>
       <button id="btn-preset" title="Suggest a group from this search">Group</button>
       <button id="btn-help" title="How search works" style="border-radius:50%;width:28px;height:28px;padding:0">?</button>
-      <label class="autolive" title="Automatically live-search sources that have no local data"><input type="checkbox" id="f-autolive" checked> auto-live</label>
+      <label class="autolive" title="When checked, a search also queries the official portal, live, for the selected sources that have no local data"><input type="checkbox" id="f-autolive" checked> auto-live</label>
     </div>
     <div id="search-help" class="panel hidden">
       <div><b>How the two search fields work</b></div>
@@ -88,6 +87,7 @@
         <span class="k">Keyword</span><span class="v">Full-text: finds records that <b>mention</b> the word anywhere in their title or details. Example: <b>"scandium"</b> finds the contract to store it, grants describing it, a lobbying subject line about it — in every source at once.</span>
         <span class="k">Entity</span><span class="v">People & organizations <b>extracted from</b> records. Finds records that <b>involve</b> them, even when the name is buried in a field. Spelling variants and merges resolve automatically: search <b>"Barton C"</b> → also finds <b>"Barton Catherine"</b>. Example: <b>"Telesat Corporation"</b> → everything Telesat lobbied, was granted, contracted, and was travelled about.</span>
         <span class="k">Both together</span><span class="v">Combine them: entity <b>"Telesat"</b> + keyword <b>"defence"</b> = Telesat records that also mention defence. Add amount, dates, source, or a group to narrow further.</span>
+        <span class="k">Sources</span><span class="v">The picker decides <b>where</b> the search runs, for everything at once: sources that have local data are searched locally; sources you set to <b>Live</b> (no local data) are queried <b>live at the official portal</b> in the same search (auto-live, on by default). No second button — one search covers both.</span>
         <span class="k">Reference no.</span><span class="v">Match the government's own <b>reference number</b> on a record (e.g. <b>702055</b> for a lobbying filing, <b>T-2026-P04-00018</b> for a trip). You only need part of it.</span>
         <span class="k">Sort</span><span class="v">Newest / oldest first, or by amount, largest / smallest first. Totals recompute with every search.</span>
       </div>
@@ -277,7 +277,7 @@
     <div class="dm-head">
       <div>
         <h1>Data — choose how you get each source</h1>
-        <div class="dim" style="font-size:12.5px">Every source is in one of three states — pick one per source. How you search is set in the search itself.</div>
+        <div class="dim" style="font-size:12.5px">Every source is in one of three states — pick one per source. One search then covers everything: local data where you have it, the official portal live where you don't.</div>
       </div>
       <div class="dm-counters">
         <div class="dm-count local">Local<b id="dm-c-local">0</b></div>
@@ -327,7 +327,8 @@
         </div>
         <div class="dm-startrow">
           <button class="dm-start primary" id="dm-start">Start</button>
-          <button id="dm-later" title="Skip for now — you can return to this screen from the Sources tab">Later — start live only</button>
+          <button id="dm-later" title="Close for now — you can return to this screen any time from the Sources tab. Nothing changes.">Later — set this up later</button>
+          <button id="dm-keep" title="Keep everything exactly as it is right now and close. No downloads, no changes.">Leave as is</button>
         </div>
         <div class="dm-progress hidden" id="dm-prog">
           <div class="dm-bar"><div class="dm-fill" id="dm-fill"></div></div>
