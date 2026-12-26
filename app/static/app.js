@@ -66,9 +66,10 @@ async function doStop() {
     await api("/api/shutdown", { method: "POST", body: { mode: inWindow ? "window" : "browser" } });
     clog(inWindow ? "CanOpener stopped — closing the app" : "CanOpener stopped", "ok");
   } catch (e) {
-    clog("stop failed: " + e.message, "err");
-    toast("Stop failed: " + e.message);
-    return;
+    // the server stops itself, which can cut this very request short — in
+    // the desktop window the app is closing either way, so proceed
+    clog("stop request ended: " + e.message + (inWindow ? " (proceeding — the app is closing)" : ""), inWindow ? "ok" : "err");
+    if (!inWindow) { toast("Stop failed: " + e.message); return; }
   }
   setTimeout(() => {
     if (inWindow) {
@@ -284,19 +285,29 @@ function currentDsl() {
   return dsl;
 }
 
+let SEARCH_BUSY = false;
+
 async function doSearch() {
+  // one search at a time: the server serves on a single database connection,
+  // so overlapping searches only queue up behind each other and pile the
+  // times on top of each other
+  if (SEARCH_BUSY) { toast("Search is still running — one at a time"); return; }
   const dsl = currentDsl();
-  const qs = new URLSearchParams(Object.fromEntries(Object.entries(dsl).filter(([, v]) => v != null && v !== "")));
-  qs.set("limit", "100");
-  const t0 = performance.now();
-  let res;
+  SEARCH_BUSY = true;
   try {
-    res = await api("/api/search?" + qs);
-  } catch (e) {
-    clog("local search failed: " + e.message, "err");
-    throw e;
-  }
-  clog(`local search: ${res.totals ? res.totals.records.toLocaleString() : res.rows.length} record(s) in ${Math.round(performance.now() - t0)} ms`, "ok");
+    const qs = new URLSearchParams(Object.fromEntries(Object.entries(dsl).filter(([, v]) => v != null && v !== "")));
+    qs.set("limit", "100");
+    const t0 = performance.now();
+    let res;
+    try {
+      res = await api("/api/search?" + qs);
+    } catch (e) {
+      clog("local search failed: " + e.message, "err");
+      throw e;
+    }
+    const what = dsl.entity ? `entity "${dsl.entity}"` : dsl.q ? `"${dsl.q}"` : "(filters only)";
+    const srcNote = SEL_SOURCES.size && SEL_SOURCES.size < SOURCES.length ? ` · ${SEL_SOURCES.size} source(s)` : "";
+    clog(`local search: ${what}${srcNote} — ${res.totals ? res.totals.records.toLocaleString() : res.rows.length} record(s) in ${Math.round(performance.now() - t0)} ms`, "ok");
   cur = { dsl, ...res };
   $("totals").innerHTML = res.totals
     ? `<b>${res.totals.records.toLocaleString()}</b> record${res.totals.records === 1 ? "" : "s"} (local) · amount <b>$${fmtMoney(res.totals.amount)}</b> · showing ${res.rows.length} (newest first)`
@@ -334,6 +345,9 @@ async function doSearch() {
     }
   } else if (!$("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
     $("totals").innerHTML += ` · ${liveTargets.length} live source(s) not searched — tick <b>auto-live</b> to query the official portal`;
+  }
+  } finally {
+    SEARCH_BUSY = false;
   }
 }
 

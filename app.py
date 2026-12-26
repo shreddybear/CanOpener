@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 
-from app.server import create_app, register_shutdown_hooks
+from app.server import create_app, register_shutdown_hooks, register_window_close
 
 ROOT = pathlib.Path(__file__).parent
 
@@ -371,7 +371,12 @@ def run_window(db_path: str, port: int) -> None:
             time.sleep(0.2)
     # the WinForms backend does System.Drawing.Icon(path), which rejects PNGs
     icon = ROOT / "app" / "static" / "img" / ("logo.ico" if os.name == "nt" else "logo-256.png")
-    webview.create_window("CanOpener", f"http://127.0.0.1:{port}", width=1500, height=950)
+    window = webview.create_window("CanOpener", f"http://127.0.0.1:{port}", width=1500, height=950)
+    # the web UI's Stop button stops the server; the window itself has to be
+    # destroyed from the Python side — JS window.close() cannot close a
+    # WebView2 main window, so without this the app would sit with a dead
+    # server and a live window
+    register_window_close(window.destroy)
     webview.start(icon=str(icon) if icon.exists() else None)
     print("CanOpener window closed." + ("  (existing server left running)" if reusing else "  (server stopped)"))
 

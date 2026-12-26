@@ -32,6 +32,11 @@ _CON = {"con": None, "path": None}
 # web interface shut the app down gracefully without a console or Ctrl-C
 _SHUTDOWN_HOOKS: list = []
 
+# window mode: the desktop window's destroy callback (pywebview Window.destroy).
+# JS window.close() cannot close a WebView2 main window, so after the server
+# stops the window must be destroyed from the Python side.
+_WINDOW_CLOSE = {"fn": None}
+
 
 def register_shutdown_hooks(servers: list) -> None:
     # alias the list, don't copy it: the entry point registers its servers
@@ -39,6 +44,11 @@ def register_shutdown_hooks(servers: list) -> None:
     # appended after the hook is registered)
     global _SHUTDOWN_HOOKS
     _SHUTDOWN_HOOKS = servers
+
+
+def register_window_close(fn) -> None:
+    global _WINDOW_CLOSE
+    _WINDOW_CLOSE["fn"] = fn
 
 
 def get_db(db_path: str):
@@ -277,6 +287,14 @@ def create_app(db_path: str) -> Flask:
                 s.shutdown()
             except Exception as e:
                 print(f"[shutdown] server stop: {type(e).__name__}: {e}", flush=True)
+        closer = _WINDOW_CLOSE["fn"]
+        if closer is not None:
+            # window mode: close the desktop window from the Python side —
+            # the UI's own window.close() cannot close a WebView2 main window
+            try:
+                closer()
+            except Exception as e:
+                print(f"[shutdown] window close: {type(e).__name__}: {e}", flush=True)
         print("[shutdown] servers stopped, database closed — exiting", flush=True)
         return jsonify({"ok": True, "message": "shutting down", "mode": mode})
 
