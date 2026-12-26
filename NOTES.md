@@ -1355,10 +1355,15 @@ Root cause, established by looking:
   https://github.com/…/releases/download/2026-12-23/canopener-…zst is a
   404 no matter what the repo's visibility is (request + 404 = a few
   bytes, no visible transfer — exactly what the owner observed).
-- The 25 pieces were NEVER uploaded anywhere: they exist only as
-  untracked 2.3 GB files in data/pieces/ on the build box (data/ is
-  gitignored, so they were never in the source ZIP either). Chunk 0
-  published only the BUNDLE under data-2026-12-23 ("both assets").
+- CORRECTION (same day, after the owner provided a PAT for a look at
+  the real release): the 25 pieces ARE on the data-2026-12-23 release —
+  uploaded by an earlier session (build-box artifacts /tmp/opencode:
+  chunklist.txt, chunks/, split_pieces.py). Verified with the API:
+  25/25 asset names + exact sizes, and an authenticated download of
+  corp (25,028 B) matches its manifest sha256 byte-for-byte. The ONLY
+  defect was pieces.json pointing at the nonexistent tag 2026-12-23
+  instead of data-2026-12-23. Nothing needed uploading; no PAT even
+  needed for the fix (read-only verification).
 - The 2026-12-25 "Parked" 404 test was against the private repo, where
   everything 404s regardless — it proved nothing about asset existence.
 
@@ -1385,9 +1390,11 @@ Fixes:
   "hashing cached bills" (the no-network path, now visible by name);
   missing asset → state=error with the exact URL in the message.
 
-STILL BLOCKING (owner action): the 25 pieces must be uploaded to the
-data-2026-12-23 release (2.3 GB; largest single file 954 MB, under
-GitHub's 2 GB asset cap). Until then "Start — 25 Prebuilt" 404s by
-design. Upload commands + verification are in WORKPLAN #18. Repo
-visibility: the owner's end-to-end test needs the repo (or a data repo)
-public — the owner flipped it public for the test and back again.
+STILL BLOCKING (owner action): nothing to upload — the pieces are all
+on data-2026-12-23 (25/25 verified). The only remaining gate is
+visibility: the app downloads anonymously, so the data release must be
+reachable without repo access — the repo public (the stated end-goal at
+the release gate) or the data on a public repo. The owner flipped the
+repo public for the earlier test and back again; the re-test after
+48b844e needs it public (or a public data repo) to see the pieces
+download for real.

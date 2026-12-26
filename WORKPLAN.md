@@ -84,7 +84,7 @@ real .ico; ships logo.ico, PNG stays for GTK/Qt backends).
 Remaining: in-app first-run screen (the three options), app-side
 bundle download with progress, README bundle/Update/live section.
 
-## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#17 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes + the no-console silent-death fixes for --server/window + the prebuilt reachability probe / honest progress); one more fresh run, then the owner re-installs + certify as-installed, 2026-12-26]
+## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#18 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes + the no-console silent-death fixes for --server/window + the prebuilt reachability probe / honest progress + the pieces.json tag fix; the pieces are confirmed ON the data-2026-12-23 release — nothing to upload); one more fresh run, then the owner re-installs + re-tests with the data release reachable, 2026-12-26]
 
 Owner decision 4 (2026-12-23): non-git users get BOTH the GitHub release
 ZIP and double-click installers — Windows .exe, Mac .dmg, Linux
@@ -365,51 +365,47 @@ screenshots, one push per root cause):
     state=error.
     CORRECTION (same day, after the owner's public-repo test — see
     #18): "dead while private" was the wrong root cause. The piece tag
-    in pieces.json (2026-12-23) points at a release that does not exist,
-    and the pieces were never uploaded anywhere. Public repo or not,
-    every piece URL is a 404.
+    in pieces.json (2026-12-23) points at a release that does not exist
+    (the pieces ARE on GitHub — on data-2026-12-23, verified). Public
+    repo or not, every piece URL is a 404 because of the dead tag.
 
 18. 2026-12-26 (owner's public-repo test: no network, bar still
-    advances — the pieces were never on GitHub) — Owner: "I switched it
-    to public when I tried. It's faking it. I watched to see if it's
-    hitting the network, it is not. … Bytes not %. … Stop questioning
-    things I tell you and look." Looked: remote tags are app-2026-12-25,
-    app-2026-12-26, data-2026-12-23 ONLY — no 2026-12-23 tag; the 25
-    pieces exist only as untracked 2.3 GB files in data/pieces/ on the
-    build box (data/ gitignored; never in the source ZIP); Chunk 0
-    published only the bundle under data-2026-12-23. So each of the 25
-    piece URLs 404s regardless of repo visibility (request + 404 = no
-    visible transfer — the owner's observation is the ground truth, and
-    it exposed the dead URL my #17 analysis missed). FIXES:
-    pieces.json tag → data-2026-12-23 (the real data release); probe
-    error names the exact URL (openable in a browser) and the rejection
-    is logged; full console + <data>/canopener-data-install.log for the
-    whole install (per-second BYTES + MB/s, piece URL, "hashing cached"
-    label for the no-network path, checksum/ingest outcomes, timings,
-    full failure text, finished summary); data-screen line shows bytes
-    ("12.4 MB / 45.1 MB") + live failures. Verified: real bills piece
-    through a local server → probe 200, download, checksum, 5,481
-    records; cache-hit run logs "hashing cached"; dead URL → error with
-    the exact URL.
-    OWNER ACTION — upload the pieces (on this box, data/pieces/):
-        cd /home/bear/opencode/CanOpener
-        for f in data/pieces/canopener-2026-12-23-*.zst; do
-          gh release upload data-2026-12-23 "$f"
-        done
-      then verify names match the manifest:
-        gh release view data-2026-12-23 --json assets \
-          --jq '.assets[].name' | sort > /tmp/gh-assets
-        python3 -c "import json; \
-          [print(v['file']) for v in json.load(open('core/pieces.json'))['pieces'].values()]" \
-          | sort > /tmp/expected
-        diff /tmp/gh-assets /tmp/expected && echo MATCH
-      (2.3 GB total; largest single file 954 MB < the 2 GB asset cap.)
-    Then, with the repo public (or a public data repo), re-run the
-    smoke test: "Start — 25 Prebuilt" should now download for real —
-    console shows the bytes moving; the log file in the data dir keeps
-    the record. Repo visibility stays the owner's call (public is the
-    stated end-goal at the release gate; Official-route-only remains
-    the fallback until then).
+    advances — the piece tag pointed at a release that does not exist) —
+    Owner: "I switched it to public when I tried. It's faking it. I
+    watched to see if it's hitting the network, it is not. … Bytes not
+    %. … Stop questioning things I tell you and look." Looked: remote
+    tags are app-2026-12-25, app-2026-12-26, data-2026-12-23 ONLY — no
+    2026-12-23 tag. So pieces.json (tag 2026-12-23) pointed every piece
+    URL at a nonexistent release → 404 for all 25 regardless of repo
+    visibility (request + 404 = no visible transfer — the owner's
+    observation is the ground truth, and it exposed the dead URL my #17
+    analysis missed). The 25 pieces ARE on GitHub: an earlier session
+    had uploaded them to data-2026-12-23 (build-box artifacts
+    /tmp/opencode: chunklist.txt, chunks/, split_pieces.py); with the
+    owner's PAT I verified 25/25 asset names + exact sizes on that
+    release, and an authenticated download of corp (25,028 B) matches
+    its manifest sha256 byte-for-byte. So NOTHING needed uploading.
+    FIXES: pieces.json tag → data-2026-12-23 (the real data release);
+    probe error names the exact URL (openable in a browser) and the
+    rejection is logged; full console + <data>/canopener-data-install.log
+    for the whole install (per-second BYTES + MB/s, piece URL, "hashing
+    cached" label for the no-network path, checksum/ingest outcomes,
+    timings, full failure text, finished summary); data-screen line
+    shows bytes ("12.4 MB / 45.1 MB") + live failures. Verified: real
+    bills piece through a local server → probe 200, download, checksum,
+    5,481 records; cache-hit run logs "hashing cached"; dead URL → error
+    with the exact URL.
+    REMAINING GATE (owner call): the app downloads the data
+    anonymously, so the data release must be reachable without repo
+    access — the repo public (the stated end-goal at the release gate)
+    or the data on a public repo. The owner flipped the repo public for
+    the earlier test and back again; the re-test after 48b844e needs it
+    public (or a public data repo) to see the pieces download for real.
+    With it public, "Start — 25 Prebuilt" should now download for real
+    (correct tag + pieces present) — console shows the bytes moving,
+    the log file in the data dir keeps the record. Official-route-only
+    remains the fallback until then. (The PAT the owner supplied was
+    read-only for this verification; no upload was needed.)
 
 Owner status (2026-12-25): the first fresh run after the round-2
 rewrites went GREEN (all five jobs + release published) and the owner
@@ -882,12 +878,16 @@ documented if NOT.
 ## State snapshot
 
 - Server running :8321; DB 25 sources, 13,082,836 records.
-- main up to the #15 WebView2 deep-dive fixes (all-view runtime
-  detection + documented '/silent /install' in installer AND app.py) +
-  the #16 no-console silent-death fixes (--server reuse/LAN-fallback/
-  DB-lock message + server note file + error MessageBox) + the #17
-  prebuilt reachability probe + honest progress line. Internal docs
-  untracked (purge list, chunk H).
+- main up to the #18 pieces.json tag fix (2026-12-26): #15 WebView2
+  deep-dive (all-view detection + '/silent /install'), #16 no-console
+  silent-death fixes (--server reuse/LAN-fallback/DB-lock message +
+  server note file + error MessageBox), #17 prebuilt reachability probe
+  + honest progress (bytes, not %), #18 pieces.json retagged
+  2026-12-23 → data-2026-12-23 (the real data release; the 25 pieces
+  are confirmed ON it — 25/25 names + exact sizes + a sha256 spot
+  check — so nothing needed uploading; the earlier "pieces never
+  uploaded" claim was wrong and is corrected in NOTES #18). Internal
+  docs untracked (purge list, chunk H).
 - Fresh bundle built + verified (see chunk 0); old 00:03 build replaced.
   Upload landed + verified on release page (both assets, exact sizes).
   6.9 GB uncompressed copy stays on disk (owner decision: do not delete).
