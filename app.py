@@ -68,7 +68,7 @@ def _preload_minizip() -> None:
         return
 
 
-def _ensure_webview2() -> None:
+def _ensure_webview2(db_path: str = "") -> None:
     """Windows: the desktop window needs the Microsoft Edge WebView2 runtime.
 
     The installer usually handles this at setup time (the bootstrapper is
@@ -76,8 +76,10 @@ def _ensure_webview2() -> None:
     bootstrapper with the exact command the Microsoft docs document
     ("/silent /install"), or point the user at the Microsoft download.
     Exits the app on failure — the window cannot render without the
-    runtime.
+    runtime. A failed auto-install appends its exit code to
+    canopener-error.log so the cause is diagnosable.
     """
+    import datetime
     import sys
 
     if sys.platform != "win32":
@@ -87,6 +89,16 @@ def _ensure_webview2() -> None:
     import pathlib
     import subprocess
     import winreg
+
+    def log(line: str) -> None:
+        if not db_path:
+            return
+        try:
+            stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with open(pathlib.Path(db_path).parent / "canopener-error.log", "a", encoding="utf-8") as f:
+                f.write(f"[webview2 {stamp}] {line}\n")
+        except OSError:
+            pass
 
     GUIDS = (
         "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
@@ -104,30 +116,102 @@ def _ensure_webview2() -> None:
         # a per-user install writes under HKCU — so every view is checked,
         # not just the native one (checking one view reports an installed
         # runtime as missing, and the bootstrapper then fails with a
-        # 0x8004xxxx error).
+        # 0x8004xxxx error). The WOW64 flag belongs in the ACCESS
+        # (samDesired) parameter — the same form the standard library uses
+        # (KEY_READ | KEY_WOW64_32KEY). OR-ing it onto the root handle is
+        # not a documented RegOpenKeyEx usage: the HKEY_* constants already
+        # occupy the low handle bits, so "root | view" either re-opens the
+        # native view or passes a mangled handle, and the 32-bit view —
+        # where per-machine runtimes live — is never read. (That bug kept
+        # an installed 159.x runtime invisible on the owner's box.)
         path = rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"
         try:
-            with winreg.OpenKey(root | view, path, 0, winreg.KEY_READ) as key:
+            access = winreg.KEY_READ | (view if view else 0)
+            with winreg.OpenKey(root, path, 0, access) as key:
                 value = winreg.QueryValueEx(key, "pv")[0]
             return tuple(int(part) for part in str(value).split("."))
         except (OSError, ValueError):
             return None
 
-    def have_runtime() -> bool:
-        return any(
-            (build := build_of(root, view, guid)) is not None and build >= MIN_BUILD
-            for guid in GUIDS
-            for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER)
-            for view in (0, winreg.KEY_WOW64_32KEY)
-        )
+    def loader_version():
+        # The authoritative check — the docs' "Approach 2": the WebView2
+        # loader asks the OS for the available runtime version. pywebview
+        # uses exactly this loader to create the environment, so a version
+        # from it means the window can render. (Registry reads can miss a
+        # freshly installed runtime: the EdgeUpdate-based install registers
+        # asynchronously, even after the bootstrapper has exited.)
+        base = pathlib.Path(sys.executable).parent
+        candidates = [
+            base / "webview" / "lib" / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll",
+            base / "_internal" / "webview" / "lib" / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll",
+            base / "WebView2Loader.dll",
+            pathlib.Path(__file__).parent.parent / "webview" / "lib" / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll",
+        ]
+        try:
+            import webview as _wv
 
-    if have_runtime():
+            candidates.append(pathlib.Path(_wv.__file__).parent / "lib" / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll")
+        except Exception:
+            pass
+        for cand in candidates:
+            if not cand.exists():
+                continue
+            try:
+                lib = ctypes.CDLL(str(cand))
+                buf = ctypes.create_unicode_buffer(256)
+                if lib.GetAvailableCoreWebView2BrowserVersionString(buf) == 0 and buf.value:
+                    return buf.value
+            except (OSError, AttributeError):
+                continue
+        return None
+
+    def detect():
+        """-> (ok, details): ok = a runtime new enough for us is present."""
+        details: list[str] = []
+        ok = False
+        v = loader_version()
+        if v:
+            try:
+                vbuild = tuple(int(part) for part in v.split(".")[:4])
+            except ValueError:
+                vbuild = None
+            if vbuild:
+                if vbuild >= MIN_BUILD:
+                    ok = True
+                    details.append(f"loader API: {v}")
+                else:
+                    details.append(f"loader API: {v} — below floor {MIN_BUILD[0]}.{MIN_BUILD[1]}.{MIN_BUILD[2]}.{MIN_BUILD[3]} (bootstrapper will update)")
+            else:
+                details.append(f"loader API: {v!r} (unparseable)")
+        else:
+            details.append("loader API: no version (dll not found or no runtime)")
+        for guid in GUIDS:
+            for root, rname in ((winreg.HKEY_LOCAL_MACHINE, "HKLM"), (winreg.HKEY_CURRENT_USER, "HKCU")):
+                for view, vname in ((0, "native"), (winreg.KEY_WOW64_32KEY, "32-bit")):
+                    build = build_of(root, view, guid)
+                    if build is None:
+                        continue
+                    label = f"registry {rname}/{vname} {guid[:8]}…: {'.'.join(map(str, build))}"
+                    if build >= MIN_BUILD:
+                        ok = True
+                    else:
+                        label += " (below floor)"
+                    details.append(label)
+        return ok, details
+
+    ok, details = detect()
+    if ok:
+        log(f"WebView2 runtime present at launch — {'; '.join(details)}")
         return
+    log("WebView2 runtime NOT detected at launch — " + "; ".join(details))
 
     def say(message: str) -> None:
         ctypes.windll.user32.MessageBoxW(0, message, "CanOpener", 0)
 
+    import time
+
     boot = pathlib.Path(sys.executable).parent / "webview2-bootstrapper.exe"
+    boot_rc = None
     if boot.exists():
         say(
             "CanOpener needs the Microsoft Edge WebView2 runtime.\n\n"
@@ -136,18 +220,38 @@ def _ensure_webview2() -> None:
             "If nothing appears, check your connection and start CanOpener again."
         )
         try:
-            subprocess.run(
+            boot_rc = subprocess.run(
                 [str(boot), "/silent", "/install"],
                 check=False,
                 timeout=900,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        if have_runtime():
-            return
+            ).returncode
+        except OSError as e:
+            log(f"bootstrapper could not start: {e!r}")
+        except subprocess.TimeoutExpired:
+            boot_rc = "timeout-900s"
+            log("bootstrapper timed out after 900 s")
+        # The EdgeUpdate-based install registers asynchronously: the
+        # bootstrapper can exit long before the runtime shows up — poll
+        # instead of checking once.
+        for attempt in range(40):
+            time.sleep(3)
+            ok, details = detect()
+            if ok:
+                log("bootstrapper exit %s — runtime present after %d s (%s), continuing" % (boot_rc, 3 * (attempt + 1), "; ".join(details)))
+                return
+        log(
+            f"runtime still not detected 120 s after bootstrapper (exit code {boot_rc}) — "
+            + "; ".join(details)
+            + "; manual options: elevated cmd run of the bootstrapper, the Microsoft download page, "
+            "or the documented offline path (standalone installer)"
+        )
+    else:
+        log("bundled webview2-bootstrapper.exe not found in the app folder")
+    log_path = f"{pathlib.Path(db_path).parent / 'canopener-error.log'}" if db_path else "(no data dir known)"
     say(
         "CanOpener needs the Microsoft Edge WebView2 runtime,\n"
         "which could not be installed automatically on this PC.\n\n"
+        f"Details: {log_path}\n\n"
         "Install it manually (needs an internet connection), then start\n"
         "CanOpener again:\n"
         "https://go.microsoft.com/fwlink/p/?LinkId=2124703\n\n"
@@ -248,7 +352,7 @@ def run_window(db_path: str, port: int) -> None:
     import time
 
     _preload_minizip()
-    _ensure_webview2()
+    _ensure_webview2(db_path)
     import webview
 
     reusing = _port_open(port)
