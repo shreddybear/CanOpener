@@ -103,9 +103,16 @@ never touches:
 - macOS: `~/Library/Application Support/CanOpener`
 - Linux: `~/.local/share/CanOpener`
 
-Notes: the Windows installer sets up the WebView2 runtime if it is missing.
-The macOS builds are unsigned — first launch is right-click → **Open**. The
-Linux AppImage is self-contained (it bundles its own Qt runtime; the
+Notes: the Windows app is fully self-contained — it carries its own Python
+*and* the Visual C++ runtime it needs, so nothing extra has to be
+installed; the installer also sets up the WebView2 runtime if it is
+missing (and says so, with a manual download link, if that fails). If the
+Windows app ever fails to launch with "Failed to load Python DLL", your
+antivirus most likely quarantined part of the app: check its protection
+history (e.g. Windows Security → Protection history), restore the files
+or add an exclusion for the CanOpener folder, then reinstall. The macOS
+builds are unsigned — first launch is right-click → **Open**. The Linux
+AppImage is self-contained (it bundles its own Qt runtime; the
 `gpl-notice.md` inside the AppImage covers the bundled GPL components).
 
 ## Desktop window (default) and `--server`

@@ -95,10 +95,11 @@ def _ensure_webview2() -> None:
     MIN_BUILD = (86, 0, 622, 0)
 
     def build_of(key_type: int, guid: str):
-        if key_type == winreg.HKEY_LOCAL_MACHINE:
-            path = rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{guid}"
-        else:
-            path = rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"
+        # The x64 runtime registers under the 64-bit HKLM view (this process
+        # is 64-bit, so HKLM already means that view); the WOW6432Node path
+        # only holds a 32-bit runtime, which this app never uses. HKCU covers
+        # per-user installs.
+        path = rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"
         try:
             with winreg.OpenKey(key_type, path) as key:
                 value = winreg.QueryValueEx(key, "pv")[0]
@@ -140,7 +141,7 @@ def _ensure_webview2() -> None:
         "CanOpener needs the Microsoft Edge WebView2 runtime,\n"
         "which is not installed on this PC.\n\n"
         "Download and install it, then start CanOpener again:\n"
-        "https://go.microsoft.com/fwlink/?linkid=2146403"
+        "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
     )
     sys.exit(1)
 
