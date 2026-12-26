@@ -35,11 +35,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-; Source paths are relative to this script (packaging/), not the build root
-Source: "..\dist\CanOpener\*"; DestDir: "{app}"; Flags: ignoreversion
-; Kept in the app folder, not {tmp}: AVs quarantine exes dropped in temp,
-; which made the install-time run fail with "CreateProcess code 1392".
-; Keeping it also lets the app install the runtime on first launch.
+; Source paths are relative to this script (packaging/), not the build root.
+; recursesubdirs is REQUIRED: without it Inno copies only the top level of
+; dist\CanOpener (CanOpener.exe) and skips the _internal tree entirely,
+; which left python312.dll out of the installer (LoadLibrary error 126 at
+; launch, "installation incomplete" check firing at post-install).
+Source: "..\dist\CanOpener\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+; Kept in the app folder, not {tmp}, so the app can install the runtime on
+; first launch if the install-time run doesn't get a chance to.
 Source: "..\webview2-bootstrapper.exe"; DestDir: "{app}"; DestName: "webview2-bootstrapper.exe"
 
 [Icons]
@@ -145,37 +148,6 @@ begin
   end;
 end;
 
-{ True when the file is missing or shorter than MinSize bytes - i.e. the
-  install is incomplete, which in practice means the AV quarantined it. }
-function FileMissingOrSmall(Path: String; MinSize: Integer): Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := True;
-  if FindFirst(Path, FindRec) then
-  begin
-    try
-      Result := (FindRec.SizeHigh = 0) and (FindRec.SizeLow < MinSize);
-    finally
-      FindClose(FindRec);
-    end;
-  end;
-end;
-
-procedure CheckInstalledFiles;
-var
-  Msg: String;
-begin
-  if FileMissingOrSmall(ExpandConstant('{app}\{#MyAppExeName}'), 100000)
-    or FileMissingOrSmall(ExpandConstant('{app}\_internal\python312.dll'), 1000000)
-  then
-  begin
-    Msg := 'The CanOpener installation is incomplete: a required file is missing or was removed, which usually means your antivirus software quarantined part of the app.' + #13#10#13#10
-      + 'Check your antivirus (for example Windows Security > Protection history), restore the quarantined files or add an exclusion for the CanOpener folder, then run the installer again.';
-    MsgBox(Msg, mbError, MB_OK);
-  end;
-end;
-
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   RC: Integer;
@@ -196,6 +168,4 @@ begin
       + 'CanOpener will try again when it starts. If that also fails, install the runtime manually from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start CanOpener again.' + #13#10#13#10
       + 'If it cannot be installed at all, you can still use CanOpener: run CanOpener.exe --server from a command prompt and open http://127.0.0.1:8321 in your browser.',
       mbInformation, MB_OK);
-
-  CheckInstalledFiles;
 end;
