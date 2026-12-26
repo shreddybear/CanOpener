@@ -530,6 +530,37 @@ release):**
 **After both are green:** go public (owner's call on repo visibility) +
 mark A2 DONE; the `app-<date>` release is final.
 
+### A2.2 — Graceful stop from the web interface  [DONE in code 2026-12-26 — rides the next run; owner smoke test: click Stop, confirm clean exit]
+
+Owner (2026-12-26): "we need a graceful exit to be enabled from the web
+interface - server has no clean way to shut it down." True as shipped: a
+--server run (console-less packaged app) could only be stopped with
+Ctrl-C in a console or by killing the process.
+
+Implementation (app/server.py + app.py + app/static):
+- POST /api/shutdown: closes the DuckDB connection (flushes the WAL),
+  then calls the registered server hooks (werkzeug .shutdown() on each
+  listener — LAN + loopback in --server LAN mode), and returns; the
+  process exits when the entry point's serve loop returns.
+- The entry point serves via werkzeug make_server() (instead of
+  app.run): make_server returns the server object BEFORE the serve loop
+  starts, so the hooks can stop it mid-flight. All three serve sites
+  (window-mode loopback, --server LAN + loopback, loopback-only)
+  register their servers via register_shutdown_hooks().
+- UI: a Stop button in the header (confirm dialog). In the desktop
+  window it closes the window after the server stops (window.close() —
+  pywebview intercepts it); in a plain browser it shows a
+  "server stopped, close this tab" farewell. A mid-download stop is
+  safe: the partial .zst.tmp is dropped and re-downloaded next time
+  (fetch_piece's size check).
+- Verified headless (5/5 + deep run): Stop → clean exit <1 s, port
+  released, DB closed + re-openable. Two bugs found and fixed while
+  verifying: register_shutdown_hooks copied the (empty) list at
+  registration instead of aliasing it (Stop was a no-op), and a
+  startup race where the loopback server registered before the main LAN
+  server existed (early Stop could leave the main server running
+  forever). Full detail in NOTES 2026-12-26.
+
 ## B — `update` generalized to all blobs
 
 Scope: extend `core/updates.py` (today: lobbying_mcr + lobbying_reg only)

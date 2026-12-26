@@ -1398,3 +1398,34 @@ the release gate) or the data on a public repo. The owner flipped the
 repo public for the earlier test and back again; the re-test after
 48b844e needs it public (or a public data repo) to see the pieces
 download for real.
+
+## 2026-12-26 — graceful stop from the web interface (owner: "server has no clean way to shut it down")
+
+The packaged app is console-less, so a --server run could only be stopped
+with Ctrl-C in a visible console or by killing the process. Now: a Stop
+button in the header (confirm dialog) POSTs /api/shutdown, which closes
+the DuckDB connection (flushes the WAL) and stops every registered
+werkzeug server (LAN + loopback); the process exits when the entry
+point's serve loop returns. In the desktop window the UI also closes the
+window after the server stops (pywebview intercepts window.close()); in a
+plain browser it shows a "server stopped, close this tab" farewell.
+Mid-download stops are safe: the partial .zst.tmp is dropped and
+re-downloaded next time (fetch_piece's size check).
+
+Implementation: entry point serves via werkzeug make_server() (returns
+the server object BEFORE the serve loop, unlike app.run); all three serve
+sites register via register_shutdown_hooks(). Two bugs found while
+verifying:
+1. register_shutdown_hooks did `_SHUTDOWN_HOOKS[:] = servers` — a COPY of
+   the (empty) list at registration time, so servers appended later were
+   invisible to the endpoint and Stop did nothing. Fixed: alias the list
+   (global rebind), not copy it.
+2. Startup race in the LAN branch: the loopback server was registered
+   before the main (LAN) server existed, so an early Stop could stop the
+   loopback and leave the main server running forever. Fixed: the main
+   server's socket is created and registered BEFORE anything serves.
+Verified headless (5/5 runs + a final deep run): Stop → clean process
+exit in <1 s, port released, DB closed and re-openable (12 tables),
+shutdown logged. (The earlier "exited cleanly" results from wrapper
+scripts were FALSE POSITIVES — the wrapper had crashed at import; lesson:
+verify the server actually started before trusting an exit.)
