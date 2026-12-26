@@ -1155,6 +1155,11 @@ async function dmPollProgress() {
   const bits = [];
   if (st.total) bits.push(`${st.index + 1} / ${st.total} — ${st.source}`);
   if (phaseText) bits.push(phaseText);
+  if (st.bytes_total) {
+    // bytes, not % — the number that proves the transfer is real
+    const fmt = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : (b / 1048576).toFixed(1) + " MB");
+    bits.push(`${fmt(st.bytes_done)} / ${fmt(st.bytes_total)}`);
+  }
   if (st.message) bits.push(st.message);
   if (st.failed && st.failed.length) {
     // the bar counts attempts, not successes — say out loud what failed

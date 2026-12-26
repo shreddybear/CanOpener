@@ -363,12 +363,53 @@ screenshots, one push per root cause):
     private URL → state=error + message, no job; reachable local URL →
     probe passes, job runs, download + checksum verification; 404 URL →
     state=error.
-    OPEN (owner decision — distribution): "Start — 25 Prebuilt" is dead
-    for everyone until the data release is reachable: (a) repo public
-    (already the end-goal at the release gate) or a public data-only
-    repo, (b) token-gated distribution, (c) ship Official-route-only
-    until then. A workflow re-run does NOT fix this — it is not a build
-    bug.
+    CORRECTION (same day, after the owner's public-repo test — see
+    #18): "dead while private" was the wrong root cause. The piece tag
+    in pieces.json (2026-12-23) points at a release that does not exist,
+    and the pieces were never uploaded anywhere. Public repo or not,
+    every piece URL is a 404.
+
+18. 2026-12-26 (owner's public-repo test: no network, bar still
+    advances — the pieces were never on GitHub) — Owner: "I switched it
+    to public when I tried. It's faking it. I watched to see if it's
+    hitting the network, it is not. … Bytes not %. … Stop questioning
+    things I tell you and look." Looked: remote tags are app-2026-12-25,
+    app-2026-12-26, data-2026-12-23 ONLY — no 2026-12-23 tag; the 25
+    pieces exist only as untracked 2.3 GB files in data/pieces/ on the
+    build box (data/ gitignored; never in the source ZIP); Chunk 0
+    published only the bundle under data-2026-12-23. So each of the 25
+    piece URLs 404s regardless of repo visibility (request + 404 = no
+    visible transfer — the owner's observation is the ground truth, and
+    it exposed the dead URL my #17 analysis missed). FIXES:
+    pieces.json tag → data-2026-12-23 (the real data release); probe
+    error names the exact URL (openable in a browser) and the rejection
+    is logged; full console + <data>/canopener-data-install.log for the
+    whole install (per-second BYTES + MB/s, piece URL, "hashing cached"
+    label for the no-network path, checksum/ingest outcomes, timings,
+    full failure text, finished summary); data-screen line shows bytes
+    ("12.4 MB / 45.1 MB") + live failures. Verified: real bills piece
+    through a local server → probe 200, download, checksum, 5,481
+    records; cache-hit run logs "hashing cached"; dead URL → error with
+    the exact URL.
+    OWNER ACTION — upload the pieces (on this box, data/pieces/):
+        cd /home/bear/opencode/CanOpener
+        for f in data/pieces/canopener-2026-12-23-*.zst; do
+          gh release upload data-2026-12-23 "$f"
+        done
+      then verify names match the manifest:
+        gh release view data-2026-12-23 --json assets \
+          --jq '.assets[].name' | sort > /tmp/gh-assets
+        python3 -c "import json; \
+          [print(v['file']) for v in json.load(open('core/pieces.json'))['pieces'].values()]" \
+          | sort > /tmp/expected
+        diff /tmp/gh-assets /tmp/expected && echo MATCH
+      (2.3 GB total; largest single file 954 MB < the 2 GB asset cap.)
+    Then, with the repo public (or a public data repo), re-run the
+    smoke test: "Start — 25 Prebuilt" should now download for real —
+    console shows the bytes moving; the log file in the data dir keeps
+    the record. Repo visibility stays the owner's call (public is the
+    stated end-goal at the release gate; Official-route-only remains
+    the fallback until then).
 
 Owner status (2026-12-25): the first fresh run after the round-2
 rewrites went GREEN (all five jobs + release published) and the owner

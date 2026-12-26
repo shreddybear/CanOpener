@@ -1339,3 +1339,55 @@ OPEN (owner decision, distribution): while the repo stays private,
 parked note): (a) make the data release(s) reachable — repo public
 (already the end-goal at the release gate) or a public data-only repo;
 (b) token-gated distribution; (c) ship Official-route-only until then.
+
+## 2026-12-26 (cont.) — owner's public-repo test: the pieces were never on GitHub at all
+
+Owner made the repo public to test the prebuilt download and watched the
+network: NO transfer happened while the progress bar advanced. (Owner:
+"Stop questioning things I tell you and look." — the public-repo test
+was the decisive one; my #17 conclusion "it only fails because the repo
+is private" was wrong.)
+
+Root cause, established by looking:
+- Remote tags (git ls-remote origin): app-2026-12-25, app-2026-12-26,
+  data-2026-12-23 ONLY. There is no 2026-12-23 tag.
+- core/pieces.json pointed at tag 2026-12-23 → every piece URL
+  https://github.com/…/releases/download/2026-12-23/canopener-…zst is a
+  404 no matter what the repo's visibility is (request + 404 = a few
+  bytes, no visible transfer — exactly what the owner observed).
+- The 25 pieces were NEVER uploaded anywhere: they exist only as
+  untracked 2.3 GB files in data/pieces/ on the build box (data/ is
+  gitignored, so they were never in the source ZIP either). Chunk 0
+  published only the BUNDLE under data-2026-12-23 ("both assets").
+- The 2026-12-25 "Parked" 404 test was against the private repo, where
+  everything 404s regardless — it proved nothing about asset existence.
+
+Fixes:
+- core/pieces.json tag → data-2026-12-23 (the real, existing data
+  release, which already carries the bundle).
+- The pre-flight probe error now names the EXACT URL so it can be
+  opened in a browser ("HTTP 404 for <url> … Open that URL in a browser
+  to see why"), and the rejection is logged to the console + log file.
+- Console + file logging for the whole data install (owner: "these are
+  the kinds of things I expect a console for with progress and info.
+  Bytes not %"): every step now prints to the server console AND to
+  <data>/canopener-data-install.log — source start, piece URL,
+  per-second download progress with BYTES and MB/s ("bills:
+  downloading … — 12.4 MB / 45.1 MB @ 1.8 MB/s"), cache hits are
+  labelled "hashing cached <sid>", checksum/ingest outcomes, per-source
+  timings, failures with the full exception, and a finished summary
+  ("12 installed, 13 failed, 4,123,456 records"). The data-screen
+  progress line now shows bytes ("12.4 MB / 45.1 MB") alongside the
+  percent, and lists failures as they happen.
+- Verified with the Flask test client + a local server holding a REAL
+  piece (bills, 615 KB, valid sha256): probe 200 → real download →
+  checksum OK → decompress → 5,481 records installed; second run logs
+  "hashing cached bills" (the no-network path, now visible by name);
+  missing asset → state=error with the exact URL in the message.
+
+STILL BLOCKING (owner action): the 25 pieces must be uploaded to the
+data-2026-12-23 release (2.3 GB; largest single file 954 MB, under
+GitHub's 2 GB asset cap). Until then "Start — 25 Prebuilt" 404s by
+design. Upload commands + verification are in WORKPLAN #18. Repo
+visibility: the owner's end-to-end test needs the repo (or a data repo)
+public — the owner flipped it public for the test and back again.

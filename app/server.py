@@ -1160,27 +1160,58 @@ def create_app(db_path: str) -> Flask:
         with _DATA_LOCK:
             return json.loads(json.dumps(_DATA))
 
+    def _data_install_log(line: str) -> None:
+        # the packaged exe has no console: mirror every data-install step to
+        # the console AND a log file in the data directory, so a run is
+        # verifiable afterwards (bytes, URLs, outcomes — not just %)
+        import datetime as _dt
+
+        msg = f"[data-install {_dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {line}"
+        print(msg, flush=True)
+        try:
+            with open(pathlib.Path(db_path).parent / "canopener-data-install.log", "a", encoding="utf-8") as f:
+                f.write(msg + "\n")
+        except OSError:
+            pass
+
     def _data_job(jobs: list[tuple[str, str]]) -> None:
         official_cache = pathlib.Path(db_path).parent / "cache"
         pieces_cache = official_cache / "pieces"
         con = dbmod.open_db(db_path)
+        _data_install_log(f"starting {len(jobs)} source(s): {', '.join(s for s, _ in jobs)}")
         try:
             for i, (sid, mode) in enumerate(jobs):
                 _data_set(index=i, source=sid, phase="starting", bytes_done=0, bytes_total=0,
                           message=f"Starting {sid}…")
+                t0 = time.time()
+                _last = {"t": 0.0}
                 try:
                     if mode == "prebuilt":
+                        url = pieces_mod.piece_url(sid)
+
                         def prog(done, total, msg):
                             _data_set(bytes_done=done, bytes_total=total, phase="downloading", message=msg)
+                            now = time.time()
+                            # one console/log line per second of transfer: bytes, not %
+                            if now - _last["t"] >= 1.0 or done >= total:
+                                _last["t"] = now
+                                rate = done / max(now - t0, 0.25)
+                                _data_install_log(
+                                    f"{sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
+                                    f" @ {rate / 2**20:.1f} MB/s"
+                                )
 
+                        _data_install_log(f"{sid}: piece url {url}")
                         raw = pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
                         _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
+                        _data_install_log(f"{sid}: piece ready — installing into the database")
                         n = pieces_mod.ingest_piece(con, raw, sid)
                     else:  # official
                         m = setup_mod.MANIFEST[sid]
 
                         def fprint(msg):
                             _data_set(phase="fetching", message=str(msg))
+                            _data_install_log(f"{sid}: {msg}")
 
                         dest = m["fetch"](official_cache / sid, print=fprint)
                         _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
@@ -1189,14 +1220,19 @@ def create_app(db_path: str) -> Flask:
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
                         recs = _DATA["records"] + n
+                    dt = time.time() - t0
                     _data_set(done=done, records=recs, message=f"{sid}: {n:,} records installed")
+                    _data_install_log(f"{sid}: done — {n:,} records installed in {dt:.0f} s")
                 except Exception as e:
                     with _DATA_LOCK:
                         failed = _DATA["failed"] + [{"id": sid, "error": f"{type(e).__name__}: {e}"}]
                     _data_set(failed=failed, message=f"{sid} failed — continuing with the rest")
-                    print(f"[data] {sid} failed: {type(e).__name__}: {e}", flush=True)
+                    _data_install_log(f"{sid}: FAILED after {time.time() - t0:.0f} s — {type(e).__name__}: {e}")
         finally:
             con.close()
+        with _DATA_LOCK:
+            n_done, n_failed, n_recs = len(_DATA["done"]), len(_DATA["failed"]), _DATA["records"]
+        _data_install_log(f"finished — {n_done} installed, {n_failed} failed, {n_recs:,} records")
         _data_set(state="done", phase=None, message="Data install finished", finished_at=time.time())
 
     @app.route("/api/data")
@@ -1241,12 +1277,12 @@ def create_app(db_path: str) -> Flask:
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 404):
                 return False, (
-                    f"the prebuilt sets cannot be downloaded (HTTP {e.code}): the data release "
-                    "lives in the private repo and this app has no access to it. Use the "
-                    "Official route (public government sources), or make the data release "
-                    "reachable."
+                    f"the prebuilt sets cannot be downloaded (HTTP {e.code} for {url}). Open "
+                    "that URL in a browser to see why (release missing, asset not uploaded, "
+                    "or repo private to you). The Official route (public government sources) "
+                    "works without the data release."
                 )
-            return False, f"prebuilt data release check failed (HTTP {e.code})"
+            return False, f"prebuilt data release check failed (HTTP {e.code} for {url})"
         except Exception as e:
             return False, f"prebuilt data release check failed ({type(e).__name__}: {e})"
 
@@ -1269,6 +1305,7 @@ def create_app(db_path: str) -> Flask:
             if url.startswith("http"):  # a local CANOPENER_PIECES_DIR needs no probe
                 ok, why = _prebuilt_reachable(url)
                 if not ok:
+                    _data_install_log(f"pre-flight probe failed: {why}")
                     with _DATA_LOCK:
                         _DATA.update(state="error", error=why, percent=0, index=0,
                                      total=len(jobs), source=None, phase=None,
