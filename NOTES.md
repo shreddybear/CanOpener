@@ -986,3 +986,47 @@ thresholds used). Everything else in the [Code] re-verified: try/finally
 StrToIntDef, HKLM64, RegQueryStringValue, MsgBox(text, typ, buttons),
 Exec(..., ewWaitUntilTerminated, RC), preprocessor {#...} inside [Code]
 strings. Needs: one more run.
+
+## 2026-12-25 (cont.) — second CI failure: typed const array, [Code] rewritten to bulletproof form
+
+The run after the #11 fix failed at ISCC again: "Error on line 57 ...
+is ('=') expected." Line 57 was `GUIDS: array[0..3] of String = (...)`.
+The official "Pascal Scripting: Introduction" page states the rule
+explicitly: "No typed constants (const X: Integer = 1). Only untyped
+constants (const X = 1)" — and the compiler source (RemObjects
+PascalScript, uPSCompiler.pas, DoConstBlock) shows the exact error path:
+after the const identifier the parser expects `=` (ecIsExpected), which
+is the error text in the CI log verbatim.
+
+Deeper audit of the same compiler source found the real trap: the
+const-expression parser (ReadConstant/ReadFactor) accepts only scalar
+const values — strings, integers, reals, previously-defined consts, and
+parenthesized single-expression grouping. There is no array-literal
+case, so even the "fixed" untyped `GUIDS = ('a','b','c','d')` would
+have been the next failure ("close round expected" at the comma).
+
+The [Code] is therefore rewritten in the only fully bulletproof form,
+with every construct now verified against BOTH the official docs and the
+compiler source, not just the docs:
+- GUIDs as four separate untyped string consts (GUID1..GUID4);
+  HaveWebView2Runtime is an explicit 8-way or-chain over HKCU/HKLM64.
+- BuildAtLeast rewritten with scalar vars only (no static array vars).
+- `High(GUIDS)` dropped (docs: Low/High/SizeOf "must be used with a
+  variable, not a type").
+- Verified in compiler source: Integer-vs-LongWord comparisons are
+  compatible (IsCompatibleType: IsIntType(x) and IsIntType(y);
+  SizeHigh/SizeLow are LongWord per the official FindFirst page);
+  comma-separated var declarations (DoVarBlock); builtins Pos/Copy/
+  Length/StrToIntDef (registered in the compiler); `#13#10` string
+  escapes (ParseString/ChrToStr); `Result := ...; Exit;` matches the
+  "No Exit(Value)" rule; function declaration order avoids forward
+  references.
+- Prototypes re-checked against the official support-functions pages:
+  FindFirst/FindClose/TFindRec(SizeHigh/SizeLow), RegQueryStringValue
+  (HKEY) + HKCU/HKLM64, Exec(..., SW_SHOWNORMAL, ewWaitUntilTerminated,
+  RC), MsgBox(..., mbError/mbInformation, MB_OK), ExpandConstant,
+  CurStepChanged(CurStep: TSetupStep) + ssPostInstall.
+
+State: needs one more run. The windows job's ISCC step is the compile
+gate for this whole [Code]; if it passes, the next failure (if any) can
+only be runtime behaviour on the owner's box.

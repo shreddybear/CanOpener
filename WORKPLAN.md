@@ -198,24 +198,45 @@ screenshots, one push per root cause):
   Final logic is behaviourally equivalent to the intent: a real ~2 MB
    bootstrapper passes, a 94 KB error page fails, a missing file skips
    the [Run] step.
-- #11 (round-2 push, 2026-12-25): ISCC (Inno 6.7.1) rejected the
-  rewritten [Code] — "Error on line 53: 'BEGIN' expected": `;` lines are
-  comments only in Inno's SCRIPT sections; [Code] is Pascal, where `;` is
-  a statement separator (the [Files]-style `;` comment blocks carried
-  into [Code] were the defect). Fixed: all four [Code] comments are now
-  Pascal `{ }` blocks (no braces inside — comments don't nest), and
-  `Cardinal` → `Integer` (not in Inno Pascal's documented types). Note
-  for the future: the 7b0fd72 .iss was NEVER CI-compiled (it merged
-  after the last green run) — the FindFirst form was doc-audited, not
-  machine-verified, until this run.
+ - #11 (round-2 push, 2026-12-25): ISCC (Inno 6.7.1) rejected the
+   rewritten [Code] — "Error on line 53: 'BEGIN' expected": `;` lines are
+   comments only in Inno's SCRIPT sections; [Code] is Pascal, where `;` is
+   a statement separator (the [Files]-style `;` comment blocks carried
+   into [Code] were the defect). Fixed: all four [Code] comments are now
+   Pascal `{ }` blocks (no braces inside — comments don't nest), and
+   `Cardinal` → `Integer` (not in Inno Pascal's documented types). Note
+   for the future: the 7b0fd72 .iss was NEVER CI-compiled (it merged
+   after the last green run) — the FindFirst form was doc-audited, not
+   machine-verified, until this run.
+ - #12 (post-#11 run, 2026-12-25): ISCC failed again — "Error on line
+   57: is ('=') expected" at `GUIDS: array[0..3] of String = (...)`. The
+   official "Pascal Scripting: Introduction" differences list is explicit:
+   "No typed constants (const X: Integer = 1). Only untyped constants".
+   Deeper audit of the RemObjects Pascal Script compiler source
+   (uPSCompiler.pas) found the const-expression parser (ReadConstant/
+   ReadFactor) accepts SCALAR const values only (strings, ints, reals,
+   prior consts, parenthesized grouping) — NO array literals at all, so
+   even the untyped `GUIDS = (...)` would have been the next failure.
+   Rewrite: GUIDs as four separate untyped string consts (GUID1..GUID4),
+   BuildAtLeast without static arrays (scalar vars only),
+   HaveWebView2Runtime as an explicit or-chain, `High(GUIDS)` dropped
+   (docs: "Low, High, and SizeOf must be used with a variable, not a
+   type"). Also
+   machine-verified against compiler source this round: IsCompatibleType
+   accepts Integer-vs-LongWord comparisons (SizeHigh/SizeLow are
+   LongWord), DoVarBlock accepts comma var lists, builtins Pos/Copy/
+   Length/StrToIntDef registered, #13#10 string escapes parsed,
+   Exit-after-Result matches the "No Exit(Value)" rule, declaration
+   order avoids forward references.
 
 Owner status (2026-12-25): all five build jobs green + release published,
 but the published release is stale (see CRITICAL note) — A2 stays IN
 PROGRESS until a fresh run republishes and mac+windows are certified
-as-installed. First fresh run after the round-2 push FAILED the windows
-job at ISCC (battle log #11: `;` comments are invalid in [Code] —
-Pascal); fixed and pushed. Next fresh run is the compile check for the
-whole [Code] rewrite.
+as-installed. The two fresh runs after the round-2 push FAILED the
+windows job at ISCC (battle log #11: `;` comments invalid in [Code];
+#12: typed const array — Inno Pascal const values are scalars only);
+both fixed, #12 rewritten against the compiler source, not just the
+docs. Next fresh run is the compile check for the whole [Code] rewrite.
 
 Owner smoke test round 2 (2026-12-25, new installer): two more failures,
 both fixed (details in NOTES.md "round 2"): (1) "problem installing

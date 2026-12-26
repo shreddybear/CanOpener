@@ -53,62 +53,58 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}
 { The WebView2 runtime check mirrors app.py's _ensure_webview2: the
   runtime (Evergreen) registers its build under the EdgeUpdate Clients
   per-GUID client keys, per-user (HKCU) or system-wide (HKLM, 64-bit view). }
+{ Inno Pascal (RemObjects Pascal Script) const values are scalars only -
+  no type annotations, no array literals - so the GUIDs are separate
+  string constants. }
 const
-  GUIDS: array[0..3] of String = (
-    '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-    '{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}',
-    '{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}',
-    '{65C35B14-6C1D-4122-AC46-7148CC9D6497}');
+  GUID1 = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  GUID2 = '{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}';
+  GUID3 = '{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}';
+  GUID4 = '{65C35B14-6C1D-4122-AC46-7148CC9D6497}';
   MIN_BUILD = '86.0.622.0';
 
+{ True when dotted build pv is at least minBuild, compared numerically
+  per component (so 100.0.4891.0 beats 86.0.622.0, unlike string order). }
 function BuildAtLeast(pv: String; minBuild: String): Boolean;
 var
-  i, dot: Integer;
-  parts, minparts: array[0..3] of Integer;
-  s: String;
+  s, m: String;
+  i, dot, mdot, p, mp: Integer;
 begin
-  Result := False;
-  s := pv;
-  for i := 0 to 3 do
-  begin
-    dot := Pos('.', s);
-    if dot > 0 then
-    begin
-      parts[i] := StrToIntDef(Copy(s, 1, dot - 1), 0);
-      s := Copy(s, dot + 1, Length(s));
-    end
-    else
-    begin
-      parts[i] := StrToIntDef(s, 0);
-      s := '';
-    end;
-  end;
-  s := minBuild;
-  for i := 0 to 3 do
-  begin
-    dot := Pos('.', s);
-    if dot > 0 then
-    begin
-      minparts[i] := StrToIntDef(Copy(s, 1, dot - 1), 0);
-      s := Copy(s, dot + 1, Length(s));
-    end
-    else
-    begin
-      minparts[i] := StrToIntDef(s, 0);
-      s := '';
-    end;
-  end;
-  for i := 0 to 3 do
-  begin
-    if parts[i] > minparts[i] then
-    begin
-      Result := True;
-      Exit;
-    end;
-    if parts[i] < minparts[i] then
-      Exit;
-  end;
   Result := True;
+  s := pv;
+  m := minBuild;
+  for i := 0 to 3 do
+  begin
+    dot := Pos('.', s);
+    if dot > 0 then
+    begin
+      p := StrToIntDef(Copy(s, 1, dot - 1), 0);
+      s := Copy(s, dot + 1, Length(s));
+    end
+    else
+    begin
+      p := StrToIntDef(s, 0);
+      s := '';
+    end;
+    mdot := Pos('.', m);
+    if mdot > 0 then
+    begin
+      mp := StrToIntDef(Copy(m, 1, mdot - 1), 0);
+      m := Copy(m, mdot + 1, Length(m));
+    end
+    else
+    begin
+      mp := StrToIntDef(m, 0);
+      m := '';
+    end;
+    if p < mp then
+    begin
+      Result := False;
+      Exit;
+    end;
+    if p > mp then
+      Exit;
+  end;
 end;
 
 function HaveRuntimeIn(keyType: HKEY; guid: String): Boolean;
@@ -120,18 +116,11 @@ begin
 end;
 
 function HaveWebView2Runtime: Boolean;
-var
-  i: Integer;
 begin
-  Result := False;
-  for i := 0 to High(GUIDS) do
-  begin
-    if HaveRuntimeIn(HKCU, GUIDS[i]) or HaveRuntimeIn(HKLM64, GUIDS[i]) then
-    begin
-      Result := True;
-      Exit;
-    end;
-  end;
+  Result := HaveRuntimeIn(HKCU, GUID1) or HaveRuntimeIn(HKLM64, GUID1)
+    or HaveRuntimeIn(HKCU, GUID2) or HaveRuntimeIn(HKLM64, GUID2)
+    or HaveRuntimeIn(HKCU, GUID3) or HaveRuntimeIn(HKLM64, GUID3)
+    or HaveRuntimeIn(HKCU, GUID4) or HaveRuntimeIn(HKLM64, GUID4);
 end;
 
 { The bootstrapper must be a real ~2 MB PE, not a short HTTP error page
