@@ -217,6 +217,10 @@ def create_app(db_path: str) -> Flask:
         con.execute("ALTER TABLE saved_searches ADD COLUMN last_run_at TIMESTAMP WITH TIME ZONE")
     except Exception:
         pass
+    try:
+        con.execute("ALTER TABLE sources ADD COLUMN install_method VARCHAR")
+    except Exception:
+        pass
     con.close()
     _seed_sources(db_path)
     threading.Thread(target=_scheduler_loop, args=(db_path,), daemon=True).start()
@@ -1163,9 +1167,10 @@ def create_app(db_path: str) -> Flask:
     _DATA = {
         "state": "idle", "index": 0, "total": 0, "source": None, "phase": None,
         "percent": 0, "bytes_done": 0, "bytes_total": 0, "message": "",
-        "done": [], "failed": [], "records": 0,
+        "done": [], "failed": [], "skipped": [], "records": 0,
         "started_at": None, "finished_at": None,
     }
+    _DATA_FORCE = {"force": False}
     _DATA_LOCK = threading.RLock()
     _DATA_THREAD: dict[str, threading.Thread | None] = {"t": None}
 
@@ -1217,6 +1222,15 @@ def create_app(db_path: str) -> Flask:
         _data_install_log(f"starting {len(jobs)} source(s): {', '.join(s for s, _ in jobs)}")
         try:
             for i, (sid, mode) in enumerate(jobs):
+                # don't re-download what is already installed via this method
+                row = con.execute("SELECT install_method FROM sources WHERE source_id = ?", [sid]).fetchone()
+                n_have = con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [sid]).fetchone()[0]
+                if (not _DATA_FORCE["force"]) and n_have > 0 and row and row[0] == mode:
+                    with _DATA_LOCK:
+                        skipped = _DATA["skipped"] + [{"id": sid, "reason": f"already installed via {mode}"}]
+                    _data_set(skipped=skipped, message=f"{sid}: already installed — skipped")
+                    _data_install_log(f"{sid}: already installed via {mode} ({n_have:,} records) — skipped, no download")
+                    continue
                 _data_set(index=i, source=sid, phase="starting", bytes_done=0, bytes_total=0,
                           message=f"Starting {sid}…")
                 t0 = time.time()
@@ -1253,6 +1267,7 @@ def create_app(db_path: str) -> Flask:
                         _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
                         connector = registry.REGISTRY[sid](str(dest))
                         n = connector.ingest(con)["records_ingested"]
+                        con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
                         recs = _DATA["records"] + n
@@ -1267,8 +1282,10 @@ def create_app(db_path: str) -> Flask:
         finally:
             con.close()
         with _DATA_LOCK:
-            n_done, n_failed, n_recs = len(_DATA["done"]), len(_DATA["failed"]), _DATA["records"]
-        _data_install_log(f"finished — {n_done} installed, {n_failed} failed, {n_recs:,} records")
+            n_done, n_failed, n_skipped, n_recs = (
+                len(_DATA["done"]), len(_DATA["failed"]), len(_DATA["skipped"]), _DATA["records"]
+            )
+        _data_install_log(f"finished — {n_done} installed, {n_failed} failed, {n_skipped} skipped, {n_recs:,} records")
         _data_set(state="done", phase=None, message="Data install finished", finished_at=time.time())
 
     @app.route("/api/data")
@@ -1276,6 +1293,8 @@ def create_app(db_path: str) -> Flask:
         con = get_db(db_path)
         total = _one(con, "SELECT COUNT(*) AS n FROM records")["n"]
         local_counts = {r["source_id"]: r["n"] for r in _query(con, "SELECT source_id, COUNT(*) AS n FROM records GROUP BY source_id")}
+        install_methods = {r["source_id"]: r["install_method"] for r in _query(con, "SELECT source_id, install_method FROM sources")}
+        live_counts = {r["source_id"]: r["n"] for r in _query(con, "SELECT source_id, COUNT(*) AS n FROM records WHERE fetch_method = 'on_demand' GROUP BY source_id")}
         known = {s.SPEC.source_id: s.SPEC for s in registry.REGISTRY.values()}
         corp_name = "Federal corporate registry — Corporations Canada (live search)"
         ordered = [s for s in setup_mod.DATA_SOURCE_ORDER if s in pieces_mod.PIECES]
@@ -1295,6 +1314,8 @@ def create_app(db_path: str) -> Flask:
                     "long": bool(m.get("long")) if m else False,
                     "live": sid in LIVE_SECTIONS,
                     "local_records": local_counts.get(sid, 0),
+                    "install_method": install_methods.get(sid),
+                    "live_records": live_counts.get(sid, 0),
                 }
             )
         return jsonify({"records": total, "sources": sources, "presets": setup_mod.DATA_PRESETS})
@@ -1335,6 +1356,26 @@ def create_app(db_path: str) -> Flask:
         # "live" (and anything unknown) needs no download — nothing to do.
         if not jobs:
             return jsonify({"ok": True, "jobs": 0})
+        force = bool(d.get("force"))
+        # smart default: don't re-download a source that is already installed
+        # via the selected method (the UI shows what is already there; force
+        # is how you reinstall anyway)
+        kept, skipped_pre = [], []
+        con0 = get_db(db_path)
+        for sid, mode in jobs:
+            row = _one(con0, "SELECT install_method FROM sources WHERE source_id = ?", [sid])
+            n_have = _one(con0, "SELECT COUNT(*) AS n FROM records WHERE source_id = ?", [sid])["n"]
+            if (not force) and n_have > 0 and row and row.get("install_method") == mode:
+                skipped_pre.append({"id": sid, "reason": f"already installed via {mode}"})
+            else:
+                kept.append((sid, mode))
+        if not kept:
+            _data_install_log(f"nothing to do — {len(skipped_pre)} source(s) already installed (force not set)")
+            return jsonify({"ok": True, "jobs": 0, "skipped": skipped_pre})
+        jobs = kept
+        with _DATA_LOCK:
+            _DATA_FORCE["force"] = force
+            _DATA["skipped"] = [dict(s) for s in skipped_pre]
         prebuilt = [sid for sid, mode in jobs if mode == "prebuilt"]
         if prebuilt:
             url = pieces_mod.piece_url(prebuilt[0])

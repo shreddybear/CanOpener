@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS sources (
     tos_notes VARCHAR,
     records_total INTEGER DEFAULT 0,
     last_ingest_at TIMESTAMP WITH TIME ZONE,
-    status VARCHAR DEFAULT 'active'
+    status VARCHAR DEFAULT 'active',
+    install_method VARCHAR
 );
 
 CREATE TABLE IF NOT EXISTS records (

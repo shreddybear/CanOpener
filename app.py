@@ -118,7 +118,7 @@ def _ensure_webview2() -> None:
             (build := build_of(root, view, guid)) is not None and build >= MIN_BUILD
             for guid in GUIDS
             for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER)
-            for view in (0, winreg.KEY_WOW64REG)
+            for view in (0, winreg.KEY_WOW64_32KEY)
         )
 
     if have_runtime():

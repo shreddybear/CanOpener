@@ -8,6 +8,7 @@
   --dim: #97a4b8;
   --acc: #58aaff;
   --ok: #3fb950;
+  --ok-soft: #122b1c;
   --warn: #d29922;
   --bad: #f85149;
   --acc-soft: #1d3f63;
@@ -27,6 +28,7 @@
   --dim: #93a2bd;
   --acc: #6a97e8;
   --ok: #4cc25a;
+  --ok-soft: #13301a;
   --warn: #d9a53a;
   --bad: #ff6a5c;
   --acc-soft: #1e3a66;
@@ -46,6 +48,7 @@
   --dim: #b79a9d;
   --acc: #ef5f52;
   --ok: #4cc25a;
+  --ok-soft: #1a3015;
   --warn: #d9a53a;
   --bad: #ff7a6e;
   --acc-soft: #571d17;
@@ -307,7 +310,11 @@ a { color: var(--acc); }
 }
 .dm-seg button + button { border-left: 1px solid var(--line); }
 .dm-seg button.on { background: var(--acc-soft); color: var(--acc-soft-text); font-weight: 600; }
+/* a method that already has local data: installed, not just selected */
+.dm-seg button.have { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+.dm-seg button.on.have { background: var(--ok-soft); color: var(--ok); }
 .dm-seg button:disabled { opacity: .35; cursor: default; }
+.dm-local { color: var(--ok); }
 .dm-warn {
   border: 1px solid var(--warn); background: var(--panel2); border-radius: 8px;
   padding: 8px 12px; font-size: 12.5px; margin-bottom: 10px;
