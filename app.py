@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 
-from app.server import create_app
+from app.server import create_app, register_shutdown_hooks
 
 ROOT = pathlib.Path(__file__).parent
 
@@ -229,6 +229,19 @@ def _write_server_note(db_path: str, where: str, reused: bool) -> None:
         pass
 
 
+def _serve(app, host: str, port: int, servers: list) -> None:
+    """Serve until the server is shut down (the web UI's Stop button).
+
+    make_server (unlike app.run) returns the server object before the serve
+    loop begins, so the shutdown endpoint can stop it mid-flight.
+    """
+    from werkzeug.serving import make_server
+
+    s = make_server(host, port, app, threaded=True)
+    servers.append(s)
+    s.serve_forever()
+
+
 def run_window(db_path: str, port: int) -> None:
     import os
     import threading
@@ -241,8 +254,10 @@ def run_window(db_path: str, port: int) -> None:
     reusing = _port_open(port)
     if not reusing:
         app = _create_server_app(db_path)
+        servers: list = []
+        register_shutdown_hooks(servers)
         t = threading.Thread(
-            target=lambda: app.run(host="127.0.0.1", port=port, debug=False, threaded=True),
+            target=lambda: _serve(app, "127.0.0.1", port, servers),
             daemon=True,
         )
         t.start()
@@ -284,19 +299,30 @@ def run_server(db_path: str, host: str, port: int, lan_only: bool) -> None:
             import threading
 
             app = _create_server_app(db_path)
+            servers: list = []
+            register_shutdown_hooks(servers)
+            # the main server's socket is created BEFORE anything serves, so a
+            # Stop click in the first moments can never miss it (the loopback
+            # listener is a daemon and dies with the process either way)
+            from werkzeug.serving import make_server
+
+            main_s = make_server(ip, port, app, threaded=True)
+            servers.append(main_s)
             threading.Thread(
-                target=lambda: app.run(host="127.0.0.1", port=port, debug=False, threaded=True),
+                target=lambda: _serve(app, "127.0.0.1", port, servers),
                 daemon=True,
             ).start()
             print(f"CanOpener server on the LAN: http://{ip}:{port}  (db: {db_path})")
-            print("reachable from devices on this network; not from outside it. Ctrl-C stops it.")
+            print("reachable from devices on this network; not from outside it. Stop button in the UI or Ctrl-C stops it.")
             _write_server_note(db_path, f"http://{ip}:{port} (loopback: http://127.0.0.1:{port})", reused=False)
-            app.run(host=ip, port=port, debug=False, threaded=True)
+            main_s.serve_forever()
             return
     print(f"CanOpener running at http://{host}:{port}  (db: {db_path})")
     app = _create_server_app(db_path)
     _write_server_note(db_path, f"http://{host}:{port}", reused=False)
-    app.run(host=host, port=port, debug=False, threaded=True)
+    servers: list = []
+    register_shutdown_hooks(servers)
+    _serve(app, host, port, servers)
 
 
 def main():

@@ -27,6 +27,19 @@ QUEUED_SOURCES = []
 _LOCK = threading.Lock()
 _CON = {"con": None, "path": None}
 
+# the servers that are serving this app (werkzeug objects, registered by the
+# entry point via register_shutdown_hooks): stopping them is what lets the
+# web interface shut the app down gracefully without a console or Ctrl-C
+_SHUTDOWN_HOOKS: list = []
+
+
+def register_shutdown_hooks(servers: list) -> None:
+    # alias the list, don't copy it: the entry point registers its servers
+    # into this same list AFTER this call (the main server is created and
+    # appended after the hook is registered)
+    global _SHUTDOWN_HOOKS
+    _SHUTDOWN_HOOKS = servers
+
 
 def get_db(db_path: str):
     if _CON["con"] is None or _CON["path"] != db_path:
@@ -217,6 +230,29 @@ def create_app(db_path: str) -> Flask:
         con = get_db(db_path)
         total = _one(con, "SELECT COUNT(*) AS n FROM records")["n"]
         return {"ok": True, "records": total, "sources": len(registry.list_sources())}
+
+    @app.route("/api/shutdown", methods=["POST"])
+    def api_shutdown():
+        # graceful stop from the web interface: the packaged app has no
+        # console, so without this the only way to stop a --server run was
+        # killing the process. Close the database first (flushes the WAL),
+        # then stop the listening servers; the process exits when the entry
+        # point's serve loop returns (desktop window: closing the window).
+        print("[shutdown] requested from the web interface — stopping the server", flush=True)
+        try:
+            with _LOCK:
+                if _CON["con"] is not None:
+                    _CON["con"].close()
+                    _CON["con"] = None
+        except Exception as e:
+            print(f"[shutdown] db close: {type(e).__name__}: {e}", flush=True)
+        for s in list(_SHUTDOWN_HOOKS):
+            try:
+                s.shutdown()
+            except Exception as e:
+                print(f"[shutdown] server stop: {type(e).__name__}: {e}", flush=True)
+        print("[shutdown] servers stopped, database closed — exiting", flush=True)
+        return jsonify({"ok": True, "message": "shutting down"})
 
     @app.route("/api/sources")
     def api_sources():

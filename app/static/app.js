@@ -37,6 +37,29 @@ function setConsole(open) {
 }
 
 $("btn-console").addEventListener("click", () => setConsole($("console").classList.contains("hidden")));
+
+// graceful stop: the packaged app has no console, so this is the clean way
+// to shut the server down (and, in the desktop window, to close the app)
+async function doStop() {
+  const msg = "Stop CanOpener? The local server is stopped and the database closed. In the desktop window the app closes too.";
+  if (!confirm(msg)) return;
+  try {
+    const r = await api("/api/shutdown", { method: "POST" });
+    clog("shutdown: " + (r && r.message ? r.message : "accepted"), "ok");
+  } catch (e) {
+    clog("shutdown failed: " + e.message, "err");
+    return;
+  }
+  setTimeout(() => {
+    if (window.pywebview) {
+      window.close();  // desktop window: closing it ends the app
+    } else {
+      document.body.innerHTML =
+        "<p style='font-family: system-ui, sans-serif; padding: 3em;'>CanOpener server stopped. You can close this tab.</p>";
+    }
+  }, 600);
+}
+$("btn-stop").addEventListener("click", doStop);
 $("c-fab").addEventListener("click", () => setConsole(true));
 $("c-close").addEventListener("click", () => setConsole(false));
 $("c-clear").addEventListener("click", () => { clogLines = []; $("c-body").innerHTML = ""; $("c-count").textContent = ""; });
