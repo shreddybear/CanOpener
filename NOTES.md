@@ -1230,3 +1230,64 @@ Fixes in:
   /install' with a 900 s timeout so a blocked download can't hang
   startup; the failure message now names the internet requirement and
   the --server escape hatch.
+
+## 2026-12-26 — "--server asked once for network perms, but nothing stays running": silent-death paths found and fixed
+
+Owner report after the #15 build: the installer errors are sequestered,
+but the app still does not run, and `CanOpener.exe --server` asked for
+network perms once (the Windows Firewall prompt for the first LAN
+listen) and then nothing stays running.
+
+Key fact that explains the silence: the packaged Windows exe is built
+with `console=False` (packaging/canopener.spec, the EXE section) — it is
+a GUI-subsystem executable with NO console at all. A `--server` run
+without a visible cmd window prints nothing anywhere; the only visible
+artifact of its whole life is the firewall prompt, and a crash leaves
+just the error log (which nobody knew to look for).
+
+Death paths in the old code (all real, all now fixed):
+1. DuckDB cross-process lock. DuckDB allows one writer per file. The
+   window app opens canopener.duckdb at startup and holds it; a second
+   process (--server, or a second window run) dies inside
+   create_app() with a raw IO error. In a console-less exe that is
+   invisible: no window, no console, no prompt -> "nothing stays
+   running". (The firewall prompt in the owner's report is consistent
+   with the first instance's WebView2/network use, while the --server
+   attempt died on the lock before its own socket.)
+2. Stale LAN IP. _lan_ip() takes the default-route interface's address;
+   after a NIC switch / VPN / DHCP renewal that address may no longer
+   exist, and app.run(host=ip) raises OSError -> crash -> exit.
+3. Port already in use. app.run on a taken port raises -> crash (window
+   mode already handled this via _port_open reuse; --server did not).
+
+Fixes (app.py + desktop.py):
+- _create_server_app(): wraps create_app; when the DB is locked by
+  another CanOpener process it raises an actionable RuntimeError
+  ("another instance has the database open - close it; if a server is
+  already running, use its URL") instead of the raw IO error. Used by
+  both run_window and run_server.
+- run_server(): if the port is already listening, it now says "a
+  CanOpener server is already running at http://127.0.0.1:<port> -
+  reusing it; nothing new was started" and exits CLEANLY (0) instead of
+  dying on the bind (mirrors the window-mode reuse semantics).
+- _can_bind() pre-checks the LAN address before committing to it; a
+  stale IP falls back to loopback with a message instead of crashing.
+- _write_server_note(): the running server's URL (+ pid-less timestamp,
+  reuse flag) is written to <data>/canopener-server.txt so the address
+  is findable even without a console.
+- desktop.py: on any startup exception the (already-written)
+  %LOCALAPPDATA%\CanOpener\canopener-error.log path is now also shown
+  in a Windows MessageBox - a console-less startup failure can no
+  longer be invisible.
+
+Verified locally (aarch64, .venv): syntax OK; port-open short-circuit
+prints + writes the note and exits cleanly; simulated DB-lock raises
+the friendly message; full --server boot (fresh temp DB) serves
+/api/health on LAN + loopback and writes the note.
+
+Still open: WHY the window mode dies on the owner's box. The next
+failure will be visible (MessageBox + canopener-error.log in the data
+dir); the owner's log is needed to name the cause (candidates: the
+installed build pre-dates the recursesubdirs fix so python312.dll is
+still missing; or a pythonnet/.NET load failure; or a WebView2
+create-environment failure).

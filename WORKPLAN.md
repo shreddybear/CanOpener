@@ -84,7 +84,7 @@ real .ico; ships logo.ico, PNG stays for GTK/Qt backends).
 Remaining: in-app first-run screen (the three options), app-side
 bundle download with progress, README bundle/Update/live section.
 
-## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#15 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes); one more fresh run, then the owner re-installs + certify as-installed, 2026-12-25]
+## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#16 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes + the no-console silent-death fixes for --server/window); one more fresh run, then the owner re-installs + certify as-installed, 2026-12-26]
 
 Owner decision 4 (2026-12-23): non-git users get BOTH the GitHub release
 ZIP and double-click installers — Windows .exe, Mac .dmg, Linux
@@ -310,6 +310,36 @@ screenshots, one push per root cause):
     detection (views 0 + KEY_WOW64REG over HKLM + HKCU), runs '/silent
     /install' with a 900 s timeout, and its failure message names the
     internet requirement + the --server escape hatch.
+
+16. 2026-12-26 (--server / no-console silent deaths) — OWNER SMOKE TEST:
+    "you managed to sequester the errors, but it still does not run;
+    --server asked once for network perms, but nothing stays running."
+    The packaged Windows exe is console=False (GUI subsystem, no console
+    at all): a --server run outside a visible cmd prints nothing
+    anywhere, and a crash leaves only the error log nobody knew to look
+    for. Three real death paths found in the old code and fixed:
+    (a) DuckDB one-writer-per-file lock — the window instance holds
+    canopener.duckdb open, so a second process (--server) dies inside
+    create_app with a raw IO error (invisible in a console-less exe);
+    (b) stale LAN IP — _lan_ip() can return an address that no longer
+    exists after NIC/VPN/DHCP changes; the bind raises OSError and
+    kills the process; (c) port already in use — --server had no
+    reuse handling (window mode did). FIXES (app.py + desktop.py):
+    _create_server_app() turns the DB-lock into an actionable message
+    in both modes; run_server() on an already-listening port says
+    "already running at http://127.0.0.1:<port> — reusing it" and exits
+    cleanly instead of dying on the bind; _can_bind() pre-checks the
+    LAN address and falls back to loopback when it is gone; the running
+    server's URL is written to <data>/canopener-server.txt (findable
+    without a console); desktop.py now shows a Windows MessageBox with
+    the canopener-error.log path on any startup exception, so a
+    console-less failure can no longer be invisible. Verified locally:
+    syntax, port-open short-circuit, simulated DB-lock message, and a
+    full --server boot serving /api/health on LAN + loopback.
+    STILL OPEN: the exact cause of the window-mode death on the owner's
+    box (needs the now-visible canopener-error.log; candidates: the
+    installed build pre-dates the recursesubdirs fix, pythonnet/.NET
+    load failure, or a WebView2 create-environment failure).
 
 Owner status (2026-12-25): the first fresh run after the round-2
 rewrites went GREEN (all five jobs + release published) and the owner
@@ -782,9 +812,11 @@ documented if NOT.
 ## State snapshot
 
 - Server running :8321; DB 25 sources, 13,082,836 records.
-- main up to 5090022 (recursesubdirs) + the #15 WebView2 deep-dive fixes
-  (all-view runtime detection + documented '/silent /install' in
-  installer AND app.py). Internal docs untracked (purge list, chunk H).
+- main up to the #15 WebView2 deep-dive fixes (all-view runtime
+  detection + documented '/silent /install' in installer AND app.py) +
+  the #16 no-console silent-death fixes (--server reuse/LAN-fallback/
+  DB-lock message + server note file + error MessageBox). Internal docs
+  untracked (purge list, chunk H).
 - Fresh bundle built + verified (see chunk 0); old 00:03 build replaced.
   Upload landed + verified on release page (both assets, exact sizes).
   6.9 GB uncompressed copy stays on disk (owner decision: do not delete).
@@ -800,11 +832,17 @@ documented if NOT.
   the _internal tree bundling bug), and the #15 deep-dive fixes
   (all-view WebView2 detection + documented '/silent /install'; the
   0x80040c01 was a known bootstrapper failure — incorrect parameters
-  + a registry view we never checked). Next: a fresh
-  workflow_dispatch run from current main to republish, then certify
-  mac + windows as-installed (see A2.1); Linux partially verified
-  headless on aarch64 here (boot/health/onboarding/statics/fresh-DB
-  all pass). Release gate: mac + windows certified → go public.
+   + a registry view we never checked), and the #16 fixes (2026-12-26,
+   after the owner's "--server asked once for network perms, but
+   nothing stays running": the exe is console=False so all of this was
+   invisible — DB-lock, stale-LAN-IP and taken-port deaths now fail
+   loud and actionable; failures surface via a MessageBox + the log at
+   %LOCALAPPDATA%\CanOpener\canopener-error.log). Next: a fresh
+   workflow_dispatch run from current main to republish, then certify
+   mac + windows as-installed (see A2.1); if the window still fails on
+   the owner's box, the error log names the cause. Linux partially
+   verified headless on aarch64 here (boot/health/onboarding/statics/
+   fresh-DB all pass). Release gate: mac + windows certified → go public.
 - Lettering reworked 2026-12-25 (docs-only, nothing relevant to in-flight
   A2 touched): F = entity evidence (new, READY), G = licensing pass
   (owner-deferred 2026-12-24, must land before H), H = Closeout. Letters

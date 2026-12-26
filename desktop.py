@@ -69,8 +69,20 @@ if __name__ == "__main__":
         except Exception:
             pass
         # the packaged app has no console on first launch — keep the traceback visible
+        log = data_dir() / "canopener-error.log"
         try:
-            (data_dir() / "canopener-error.log").write_text(tb, encoding="utf-8")
+            log.write_text(tb, encoding="utf-8")
         except OSError:
-            pass
+            log = None
+        # the packaged build is a console-less (GUI) exe: without this, a
+        # startup failure (window mode or --server) is invisible
+        if sys.platform == "win32" and log is not None:
+            try:
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(
+                    0, f"CanOpener failed to start.\n\nDetails: {log}", "CanOpener", 0x10
+                )
+            except Exception:
+                pass
         sys.exit(1)
