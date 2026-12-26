@@ -1078,3 +1078,49 @@ construct in the [Code] has now been checked against the exact compiler
 handling of the remaining lines (mid-line # in strings, { } Pascal
 comments passed through to [Code], {#MyAppExeName} expansion) matches
 patterns CI already parsed successfully.
+
+## 2026-12-25 (cont.) — owner installed the green-build installer: real root cause found, AV hypothesis retracted
+
+The build from bc6fafb installed (the [Code] finally compiles and runs —
+the owner's screenshots show my WebView2 failure message). But the app
+still failed on python312.dll, and my "installation incomplete" check
+fired. Owner states 100% no antivirus involvement, and I was wrong to
+blame it.
+
+The real root cause (verified in the 6.7.1 compiler source): the [Files]
+entry was `Source: "..\dist\CanOpener\*"; DestDir: "{app}"` WITHOUT the
+`recursesubdirs` flag. Inno's `*` wildcard alone copies only the TOP
+LEVEL of the source directory — Compiler.SetupCompiler.pas BuildFileList
+only descends into subdirectories when RecurseSubdirs (the
+recursesubdirs flag) is set, and the official docs say the same:
+"recursesubdirs: Instructs the compiler or Setup to also search for the
+Source filename/wildcard in subdirectories under the Source directory."
+So the installer contained CanOpener.exe plus the bootstrapper, and NONE
+of the _internal tree — python312.dll, the vendored VC++ runtime,
+everything. Hence:
+- "Failed to load Python DLL ..._internal\python312.dll, LoadLibrary:
+  The specified module could not be found" = the file was never
+  installed (error 126 = file absent, not a missing dependency);
+- my CheckInstalledFiles warning was CORRECT that a file was missing,
+  wrong about why (it was not quarantined — it was never there).
+The VC++-runtime diagnosis was at best a secondary concern; the app
+never even had its files.
+
+Fixes:
+- [Files] now has `Flags: ignoreversion recursesubdirs`. Verified the
+  destination mapping in the same source (ProcessFileList:
+  DestName := ADestDir + relative name) — _internal\python312.dll lands
+  at {app}\_internal\python312.dll, the source base dir is not
+  duplicated.
+- All AV-blame messaging removed from the installer per the owner:
+  CheckInstalledFiles/FileMissingOrSmall deleted, the [Files] and
+  [Code] comments neutralized. (The BootstrapperUsable guard stays —
+  it verifies the bootstrapper is a real ~2 MB PE vs a bad-download
+  error page; not an AV claim.)
+
+Still open (environmental, not installer code): the WebView2 Evergreen
+bootstrapper itself fails on the owner's box with 0x80040c01, so the
+runtime is still absent there. The installer now explains this, the app
+retries at launch, and the --server + browser escape hatch works
+without WebView2. If the bootstrapper keeps failing on that box, the
+manual download from the documented URL is the path.

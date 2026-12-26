@@ -241,19 +241,39 @@ screenshots, one push per root cause):
    source (type table, function signatures, constant registrations at
    tag is-6_7_1) plus the pinned Pascal Script submodule
    (pascalscript@d6e2543) for all grammar rules — HKEY was the only
-   mismatch found. Lesson: never trust "current docs" for a version-
-   pinned toolchain; check the source at the exact version tag.
+    mismatch found. Lesson: never trust "current docs" for a version-
+    pinned toolchain; check the source at the exact version tag.
+  - #14 (owner installed the green-build installer, 2026-12-25): the
+    [Code] now compiles AND runs (owner screenshots show my WebView2
+    failure message), so the three compile failures are closed. But the
+    app still failed on python312.dll, and my "installation incomplete"
+    check fired. Owner states 100% no antivirus involvement, and I was
+    wrong to blame it. REAL ROOT CAUSE (verified in the 6.7.1 compiler
+    source): the [Files] entry `Source: "..\dist\CanOpener\*"` was
+    missing the `recursesubdirs` flag — Inno's `*` alone copies only
+    the TOP LEVEL (CanOpener.exe) and skips the entire `_internal` tree,
+    so python312.dll (and the vendored VC++ runtime) were never in the
+    installer at all. LoadLibrary error 126 = file absent, not a missing
+    dependency. Fix: `Flags: ignoreversion recursesubdirs`; dest
+    mapping verified in the same source (_internal\python312.dll ->
+    {app}\_internal\python312.dll). All AV-blame messaging removed from
+    the installer per the owner (CheckInstalledFiles/FileMissingOrSmall
+    deleted; comments neutralized). STILL OPEN (environmental): the
+    WebView2 Evergreen bootstrapper itself fails on the owner's box
+    (0x80040c01); installer now explains + app retries at launch + the
+    --server/browser escape hatch works without WebView2.
 
-Owner status (2026-12-25): all five build jobs green + release published,
-but the published release is stale (see CRITICAL note) — A2 stays IN
-PROGRESS until a fresh run republishes and mac+windows are certified
-as-installed. Three fresh runs after the round-2 push FAILED the
-windows job at ISCC (battle log #11: `;` comments invalid in [Code];
-#12: typed const array — Inno Pascal const values are scalars only;
-#13: HKEY not a type in 6.7.1 — docs describe a newer Inno); all fixed,
-and the [Code] is now audited against the 6.7.1 source tree at the
-exact version tag + its pinned Pascal Script submodule, not the current
-docs. Next fresh run is the compile check for the whole [Code] rewrite.
+Owner status (2026-12-25): the first fresh run after the round-2
+rewrites went GREEN (all five jobs + release published) and the owner
+installed it — the [Code] compiles and runs, closing battle log #11/#12/
+#13. The install then exposed the REAL bug (#14): missing `recursesubdirs`
+flag meant the `_internal` tree (python312.dll etc.) was never bundled,
+so the app could not load Python. That is now fixed and all AV-blame
+messaging is gone from the installer. A2 stays IN PROGRESS: one more
+fresh run is needed to republish with the recursesubdirs fix, then the
+owner re-installs to confirm Python loads. WebView2 0x80040c01 on the
+owner's box is a separate environmental issue, now handled with an
+explanation + retry + browser escape hatch.
 
 Owner smoke test round 2 (2026-12-25, new installer): two more failures,
 both fixed (details in NOTES.md "round 2"): (1) "problem installing
