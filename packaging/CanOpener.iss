@@ -47,11 +47,96 @@ Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\webview2-bootstrapper.exe"; Parameters: "--silent --major-version-only --accept-license-terms"; Flags: waituntilterminated; Check: WebView2BootstrapperUsable
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-function WebView2BootstrapperUsable: Boolean;
+; The WebView2 runtime check mirrors app.py's _ensure_webview2: the runtime
+; (Evergreen) registers its build under EdgeUpdate\Clients\{guid}\pv, per-user
+; (HKCU) or system-wide (HKLM, 64-bit view).
+const
+  GUIDS: array[0..3] of String = (
+    '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    '{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}',
+    '{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}',
+    '{65C35B14-6C1D-4122-AC46-7148CC9D6497}');
+  MIN_BUILD = '86.0.622.0';
+
+function BuildAtLeast(pv: String; minBuild: String): Boolean;
+var
+  i, dot: Integer;
+  parts, minparts: array[0..3] of Integer;
+  s: String;
+begin
+  Result := False;
+  s := pv;
+  for i := 0 to 3 do
+  begin
+    dot := Pos('.', s);
+    if dot > 0 then
+    begin
+      parts[i] := StrToIntDef(Copy(s, 1, dot - 1), 0);
+      s := Copy(s, dot + 1, Length(s));
+    end
+    else
+    begin
+      parts[i] := StrToIntDef(s, 0);
+      s := '';
+    end;
+  end;
+  s := minBuild;
+  for i := 0 to 3 do
+  begin
+    dot := Pos('.', s);
+    if dot > 0 then
+    begin
+      minparts[i] := StrToIntDef(Copy(s, 1, dot - 1), 0);
+      s := Copy(s, dot + 1, Length(s));
+    end
+    else
+    begin
+      minparts[i] := StrToIntDef(s, 0);
+      s := '';
+    end;
+  end;
+  for i := 0 to 3 do
+  begin
+    if parts[i] > minparts[i] then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if parts[i] < minparts[i] then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function HaveRuntimeIn(keyType: HKEY; guid: String): Boolean;
+var
+  pv: String;
+begin
+  Result := RegQueryStringValue(keyType, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + guid, 'pv', pv)
+    and BuildAtLeast(pv, MIN_BUILD);
+end;
+
+function HaveWebView2Runtime: Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to High(GUIDS) do
+  begin
+    if HaveRuntimeIn(HKCU, GUIDS[i]) or HaveRuntimeIn(HKLM64, GUIDS[i]) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+; The bootstrapper must be a real ~2 MB PE, not a short HTTP error page
+; (the dead fwlink once shipped a 94 KB redirect page as the "bootstrapper").
+function BootstrapperUsable: Boolean;
 var
   Path: String;
   FindRec: TFindRec;
@@ -66,4 +151,59 @@ begin
       FindClose(FindRec);
     end;
   end;
+end;
+
+; True when the file is missing or shorter than MinSize bytes — i.e. the
+; install is incomplete, which in practice means the AV quarantized it.
+function FileMissingOrSmall(Path: String; MinSize: Cardinal): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := True;
+  if FindFirst(Path, FindRec) then
+  begin
+    try
+      Result := (FindRec.SizeHigh = 0) and (FindRec.SizeLow < MinSize);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure CheckInstalledFiles;
+var
+  Msg: String;
+begin
+  if FileMissingOrSmall(ExpandConstant('{app}\{#MyAppExeName}'), 100000)
+    or FileMissingOrSmall(ExpandConstant('{app}\_internal\python312.dll'), 1000000)
+  then
+  begin
+    Msg := 'The CanOpener installation is incomplete: a required file is missing or was removed, which usually means your antivirus software quarantined part of the app.' + #13#10#13#10
+      + 'Check your antivirus (for example Windows Security > Protection history), restore the quarantined files or add an exclusion for the CanOpener folder, then run the installer again.';
+    MsgBox(Msg, mbError, MB_OK);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  RC: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+
+  ; The bootstrapper runs here (not in [Run]) so the runtime can be
+  ; verified afterwards and a failure gets an explanation instead of
+  ; only the bootstrapper's own error dialog (0x80040c01).
+  if BootstrapperUsable then
+    Exec(ExpandConstant('{app}\webview2-bootstrapper.exe'),
+      '--silent --major-version-only --accept-license-terms', '',
+      SW_SHOWNORMAL, ewWaitUntilTerminated, RC);
+
+  if not HaveWebView2Runtime then
+    MsgBox('The Microsoft Edge WebView2 runtime could not be installed automatically; CanOpener''s window needs it.' + #13#10#13#10
+      + 'CanOpener will try again when it starts. If that also fails, install the runtime manually from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start CanOpener again.' + #13#10#13#10
+      + 'If it cannot be installed at all, you can still use CanOpener: run CanOpener.exe --server from a command prompt and open http://127.0.0.1:8321 in your browser.',
+      mbInformation, MB_OK);
+
+  CheckInstalledFiles;
 end;

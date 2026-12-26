@@ -31,6 +31,16 @@ datas = [
     (os.path.join(ROOT, "core", "pieces.json"), "core"),
 ]
 
+if os.name == "nt":
+    # The bundled python312.dll (and numpy/pandas .pyds) link against the
+    # Visual C++ 2015-2022 runtime (VCRUNTIME140.dll, MSVCP140.dll, ...),
+    # which a clean Windows 10/11 box is not guaranteed to have — without it
+    # the bootloader dies with "Failed to load Python DLL ... The specified
+    # module could not be found". The DLLs below (from the official
+    # vc_redist.x64.exe, MSVC 14.44) ship in _internal, which the bootloader
+    # adds to the DLL search path before System32.
+    datas += [(os.path.join(ROOT, "packaging", "vcruntime"), ".")]
+
 # desktop.py loads app.py from its file path at runtime, so PyInstaller's
 # static scan never sees app.py's graph — pull the app package + the
 # window library in explicitly. Connector discovery is dynamic
