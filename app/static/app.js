@@ -1105,7 +1105,17 @@ async function dmStart() {
     toast("Data install failed to start: " + e.message);
     return;
   }
-  if (!st || st.jobs === 0 || st.total === 0) {
+  if (!st) return;
+  if (st.state === "error") {
+    // the pre-flight reachability check refused to start — no job is running,
+    // so show the reason persistently instead of polling a running job
+    $("dm-prog").classList.remove("hidden");
+    $("dm-fill").style.width = "0%";
+    $("dm-prog-msg").textContent = "Not started: " + (st.error || "unknown error");
+    clog("data install not started: " + (st.error || "unknown error"), "err");
+    return;
+  }
+  if (st.jobs === 0 || st.total === 0) {
     dmFinish();
     return;
   }
@@ -1146,6 +1156,10 @@ async function dmPollProgress() {
   if (st.total) bits.push(`${st.index + 1} / ${st.total} — ${st.source}`);
   if (phaseText) bits.push(phaseText);
   if (st.message) bits.push(st.message);
+  if (st.failed && st.failed.length) {
+    // the bar counts attempts, not successes — say out loud what failed
+    bits.push(`${st.failed.length} failed: ${st.failed.map((f) => f.id).join(", ")}`);
+  }
   bits.push((st.percent || 0) + "%");
   $("dm-prog-msg").textContent = bits.filter(Boolean).join(" · ");
   if (st.state === "done") {

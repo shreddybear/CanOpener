@@ -819,7 +819,12 @@ Owner policy: the repo stays PRIVATE until the actual public release
 artifact-storage cap).
 
 ## Parked — "private repo, yet the Mac app got the data from GitHub?" (2026-12-25)
-Owner question, parked by owner request — revisit later (distribution design).
+Owner question, parked by owner request — revisit later (distribution
+design). APP SIDE FIXED 2026-12-26: the data screen now probes the piece
+URL before starting and refuses with a clear message when the release is
+unreachable (see the 2026-12-26 entry below); the owner's distribution
+decision (public release / public data repo / official-only) is the
+remaining open item.
 
 - Facts established: the repo is private; unauthenticated requests to the
   private release asset URLs return 404 (tested: bundle parts under
@@ -1291,3 +1296,46 @@ dir); the owner's log is needed to name the cause (candidates: the
 installed build pre-dates the recursesubdirs fix so python312.dll is
 still missing; or a pythonnet/.NET load failure; or a WebView2
 create-environment failure).
+
+## 2026-12-26 — "the image seems to be a lie": prebuilt progress bar, and the private-release 404 it hides
+
+Owner, running the b67bfc3 build via --server, on the data screen:
+"Start — 25 Prebuilt" was running ("9 / 25 — intl_assistance · starting ·
+32%") and the owner asked whether download/fetch is really wired in, and
+why the progress looked like a lie.
+
+Answer (verified in code + a live probe):
+- The fetch IS real: core/pieces.py fetch_piece() downloads each piece
+  over HTTP (urllib, chunked, sha256-verified, 3 retries), decompresses
+  it, and ingest_piece() loads it into DuckDB transactionally.
+- But it can NEVER succeed while the repo is private: the pieces live on
+  the private release 2026-12-23 and the app sends no credentials, so
+  every one of the 25 fetches 404s (already established in the
+  2026-12-25 "Parked — private repo, yet the Mac app got the data from
+  GitHub?" note: tested, unauthenticated = 404).
+- The bar "lied" because it counts attempts, not successes: each 404
+  fails fast (3 tries + sleeps ≈ 6 s), the source is marked failed, the
+  loop advances — the bar races to 100% while installing nothing, and
+  the per-source failures were only visible in the final line, never in
+  the live progress line.
+
+Fixes (app/server.py + app/static/app.js):
+- Pre-flight reachability probe: before starting N downloads, one quick
+  HEAD against the first piece URL. 404/401/403 (or any failure) → no
+  job starts; the data screen shows "Not started: the prebuilt sets
+  cannot be downloaded (HTTP 404): the data release lives in the private
+  repo and this app has no access to it. Use the Official route
+  (public government sources), or make the data release reachable."
+  A local CANOPENER_PIECES_DIR (file://) skips the probe.
+- The live progress line now says out loud what failed while running
+  ("3 failed: ati, bills, briefing_notes") — the bar can no longer hide
+  the truth.
+Verified with the Flask test client: real private URL → state=error +
+message (no job); reachable local URL → probe passes, job runs, real
+download + checksum verification; 404 URL → state=error + message.
+
+OPEN (owner decision, distribution): while the repo stays private,
+"Start — 25 Prebuilt" is dead for everyone. Options (from the 2026-12-25
+parked note): (a) make the data release(s) reachable — repo public
+(already the end-goal at the release gate) or a public data-only repo;
+(b) token-gated distribution; (c) ship Official-route-only until then.

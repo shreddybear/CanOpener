@@ -1227,6 +1227,29 @@ def create_app(db_path: str) -> Flask:
             )
         return jsonify({"records": total, "sources": sources, "presets": setup_mod.DATA_PRESETS})
 
+    def _prebuilt_reachable(url: str) -> tuple[bool, str]:
+        # one quick HEAD before committing to N downloads: a private / dead
+        # release answers 404 and the per-source loop would otherwise burn
+        # minutes "progressing" through twenty-five identical failures.
+        import urllib.error
+        import urllib.request
+
+        try:
+            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "CanOpener (reachability check)"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return True, f"HTTP {r.status}"
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404):
+                return False, (
+                    f"the prebuilt sets cannot be downloaded (HTTP {e.code}): the data release "
+                    "lives in the private repo and this app has no access to it. Use the "
+                    "Official route (public government sources), or make the data release "
+                    "reachable."
+                )
+            return False, f"prebuilt data release check failed (HTTP {e.code})"
+        except Exception as e:
+            return False, f"prebuilt data release check failed ({type(e).__name__}: {e})"
+
     @app.route("/api/data/install", methods=["POST"])
     def api_data_install():
         d = request.get_json(silent=True) or {}
@@ -1240,6 +1263,18 @@ def create_app(db_path: str) -> Flask:
         # "live" (and anything unknown) needs no download — nothing to do.
         if not jobs:
             return jsonify({"ok": True, "jobs": 0})
+        prebuilt = [sid for sid, mode in jobs if mode == "prebuilt"]
+        if prebuilt:
+            url = pieces_mod.piece_url(prebuilt[0])
+            if url.startswith("http"):  # a local CANOPENER_PIECES_DIR needs no probe
+                ok, why = _prebuilt_reachable(url)
+                if not ok:
+                    with _DATA_LOCK:
+                        _DATA.update(state="error", error=why, percent=0, index=0,
+                                     total=len(jobs), source=None, phase=None,
+                                     message=why, done=[], failed=[], records=0,
+                                     started_at=time.time(), finished_at=None)
+                    return jsonify(_data_status())
         with _DATA_LOCK:
             if _DATA_THREAD["t"] is not None and _DATA_THREAD["t"].is_alive():
                 return jsonify(_data_status()), 409

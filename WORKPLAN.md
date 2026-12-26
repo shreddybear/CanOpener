@@ -84,7 +84,7 @@ real .ico; ships logo.ico, PNG stays for GTK/Qt backends).
 Remaining: in-app first-run screen (the three options), app-side
 bundle download with progress, README bundle/Update/live section.
 
-## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#16 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes + the no-console silent-death fixes for --server/window); one more fresh run, then the owner re-installs + certify as-installed, 2026-12-26]
+## A2 — Three-platform installers + release ZIP  [IN PROGRESS — published release `app-2026-12-25` is STALE (built from 8b4286b → broken Windows installer); Windows fixes #11-#17 all landed on main (recursesubdirs bundling + the 0x80040c01 deep-dive fixes + the no-console silent-death fixes for --server/window + the prebuilt reachability probe / honest progress); one more fresh run, then the owner re-installs + certify as-installed, 2026-12-26]
 
 Owner decision 4 (2026-12-23): non-git users get BOTH the GitHub release
 ZIP and double-click installers — Windows .exe, Mac .dmg, Linux
@@ -340,6 +340,35 @@ screenshots, one push per root cause):
     box (needs the now-visible canopener-error.log; candidates: the
     installed build pre-dates the recursesubdirs fix, pythonnet/.NET
     load failure, or a WebView2 create-environment failure).
+
+17. 2026-12-26 (prebuilt progress "lie" — private-release 404s) — OWNER
+    SMOKE TEST (b67bfc3 build, running via --server): "the image posted
+    seems to be a lie. Is the download/fetch wired in?" Verified: the
+    fetch IS real (core/pieces.py fetch_piece = HTTP download, sha256
+    verify, zstd decompress, transactional DuckDB ingest) but it can
+    NEVER succeed while the repo is private — the pieces live on the
+    private release 2026-12-23, the app sends no credentials, so all 25
+    fetches 404 (already established 2026-12-25, "Parked" note). The
+    bar counted attempts, not successes: each 404 fails fast (~6 s),
+    the loop advances, the bar races to 100% installing nothing, and
+    failures were invisible in the live line (only the final line).
+    FIXES (app/server.py + app/static/app.js): a pre-flight HEAD probe
+    of the first piece URL — unreachable (404/401/403/timeout) → no job
+    starts and the data screen shows "Not started: the prebuilt sets
+    cannot be downloaded (HTTP 404): the data release lives in the
+    private repo … Use the Official route, or make the data release
+    reachable" (local CANOPENER_PIECES_DIR skips the probe); the live
+    progress line now lists failures as they happen ("3 failed: ati,
+    bills, briefing_notes"). Verified with the Flask test client: real
+    private URL → state=error + message, no job; reachable local URL →
+    probe passes, job runs, download + checksum verification; 404 URL →
+    state=error.
+    OPEN (owner decision — distribution): "Start — 25 Prebuilt" is dead
+    for everyone until the data release is reachable: (a) repo public
+    (already the end-goal at the release gate) or a public data-only
+    repo, (b) token-gated distribution, (c) ship Official-route-only
+    until then. A workflow re-run does NOT fix this — it is not a build
+    bug.
 
 Owner status (2026-12-25): the first fresh run after the round-2
 rewrites went GREEN (all five jobs + release published) and the owner
@@ -815,7 +844,8 @@ documented if NOT.
 - main up to the #15 WebView2 deep-dive fixes (all-view runtime
   detection + documented '/silent /install' in installer AND app.py) +
   the #16 no-console silent-death fixes (--server reuse/LAN-fallback/
-  DB-lock message + server note file + error MessageBox). Internal docs
+  DB-lock message + server note file + error MessageBox) + the #17
+  prebuilt reachability probe + honest progress line. Internal docs
   untracked (purge list, chunk H).
 - Fresh bundle built + verified (see chunk 0); old 00:03 build replaced.
   Upload landed + verified on release page (both assets, exact sizes).
