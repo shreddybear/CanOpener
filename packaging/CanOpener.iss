@@ -107,7 +107,10 @@ begin
   end;
 end;
 
-function HaveRuntimeIn(keyType: HKEY; guid: String): Boolean;
+{ Inno 6.7.1 registers RegQueryStringValue with RootKey: Integer (the HKEY
+  script type only exists in later Inno versions), and HKCU/HKLM64 are
+  registered as Integer constants, so the parameter must be Integer. }
+function HaveRuntimeIn(keyType: Integer; guid: String): Boolean;
 var
   pv: String;
 begin
