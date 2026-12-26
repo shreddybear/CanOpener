@@ -1030,3 +1030,51 @@ compiler source, not just the docs:
 State: needs one more run. The windows job's ISCC step is the compile
 gate for this whole [Code]; if it passes, the next failure (if any) can
 only be runtime behaviour on the owner's box.
+
+## 2026-12-25 (cont.) — third CI failure: HKEY not a type in 6.7.1; full audit against the 6.7.1 source
+
+The run after the #12 rewrite failed at "Error on line 110: Unknown type
+'HKEY'" — my `HaveRuntimeIn(keyType: HKEY; ...)` parameter. This time the
+root cause was a VERSION mismatch between the docs and the compiler: the
+current documentation (and the current issrc main branch) register
+`HKEY` (`RegisterType('HKEY', 'HANDLE')`) and document
+RegQueryStringValue with `RootKey: HKEY`, but the Chocolatey Inno **6.7.1**
+that CI installs registers the built-in as
+`function RegQueryStringValue(const RootKey: Integer; ...)` (verified in
+Projects/Src/Shared.ScriptFunc.pas at tag is-6_7_1), and its type table
+(Projects/Src/Compiler.ScriptFunc.pas at the same tag) has no HKEY/HANDLE
+at all. HKCU/HKLM64 are registered as Integer constants
+(RegisterConst) in both. Fix: the parameter is now `Integer`.
+
+This round the WHOLE [Code] was audited against the 6.7.1 source, not the
+current docs:
+- Type table at is-6_7_1 (Compiler.ScriptFunc.pas): TFindRec (Name,
+  Attributes: LongWord, SizeHigh/SizeLow: LongWord, TFileTime fields,
+  FindHandle: THandle), TFileTime, TMsgBoxType, TSetupStep, TExecWait,
+  TExecOutput, TWindowsVersion, TArrayOfString, DWORD/UINT/BOOL/... —
+  every type annotation in the [Code] (String/Integer/Boolean core
+  types, TFindRec, TSetupStep) is in it. HKEY was the only one that
+  wasn't.
+- Function signatures at is-6_7_1 (Shared.ScriptFunc.pas):
+  RegQueryStringValue(RootKey: Integer; ...), FindFirst(FileName: String;
+  var FindRec: TFindRec), FindClose, MsgBox(Text; TMsgBoxType; Integer),
+  Exec(Filename, Params, WorkingDir; ShowCmd: Integer; Wait: TExecWait;
+  var ResultCode: Integer), ExpandConstant, StrToIntDef(S; LongInt).
+- Constants at is-6_7_1: HKCU, HKLM64, SW_SHOWNORMAL, MB_OK,
+  ssPostInstall (TSetupStep enum via RegisterRealEnum),
+  ewWaitUntilTerminated (TExecWait), mbError/mbInformation (TMsgBoxType).
+- The Pascal Script compiler bundled with 6.7.1 is a pinned submodule
+  (Components/UniPs -> remobjects/pascalscript@d6e2543); its
+  uPSCompiler.pas was pulled and re-verified for: const values are
+  scalars only (ReadFactor has no comma/array case), comma-separated var
+  declarations (DoVarBlock), Integer-vs-LongWord compatibility
+  (IsCompatibleType/IsIntType), #13#10 string escapes (ParseString/
+  ChrToStr), Pos/Copy/Length builtins, ecIsExpected error path.
+- The CurStepChanged export ('0 @TSetupStep') confirmed at is-6_7_1.
+
+State: needs one more run. Every type, function, constant, and grammar
+construct in the [Code] has now been checked against the exact compiler
++ registration tables of the Inno 6.7.1 build, and the preprocessor
+handling of the remaining lines (mid-line # in strings, { } Pascal
+comments passed through to [Code], {#MyAppExeName} expansion) matches
+patterns CI already parsed successfully.

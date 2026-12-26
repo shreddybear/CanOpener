@@ -229,13 +229,30 @@ screenshots, one push per root cause):
    Exit-after-Result matches the "No Exit(Value)" rule, declaration
    order avoids forward references.
 
+ - #13 (post-#12 run, 2026-12-25): ISCC failed a third time — "Error on
+   line 110: Unknown type 'HKEY'" at my `HaveRuntimeIn(keyType: HKEY;
+   ...)` parameter. ROOT CAUSE: docs-vs-compiler VERSION mismatch — the
+   current docs (and issrc main) register `HKEY` and document
+   RegQueryStringValue with `RootKey: HKEY`, but CI's Chocolatey Inno
+   6.7.1 registers the built-in as `RootKey: Integer` (verified in
+   Shared.ScriptFunc.pas at tag is-6_7_1) and its type table has no
+   HKEY; HKCU/HKLM64 are Integer constants in both. Fix: parameter is
+   now `Integer`. The whole [Code] was then audited against the 6.7.1
+   source (type table, function signatures, constant registrations at
+   tag is-6_7_1) plus the pinned Pascal Script submodule
+   (pascalscript@d6e2543) for all grammar rules — HKEY was the only
+   mismatch found. Lesson: never trust "current docs" for a version-
+   pinned toolchain; check the source at the exact version tag.
+
 Owner status (2026-12-25): all five build jobs green + release published,
 but the published release is stale (see CRITICAL note) — A2 stays IN
 PROGRESS until a fresh run republishes and mac+windows are certified
-as-installed. The two fresh runs after the round-2 push FAILED the
+as-installed. Three fresh runs after the round-2 push FAILED the
 windows job at ISCC (battle log #11: `;` comments invalid in [Code];
-#12: typed const array — Inno Pascal const values are scalars only);
-both fixed, #12 rewritten against the compiler source, not just the
+#12: typed const array — Inno Pascal const values are scalars only;
+#13: HKEY not a type in 6.7.1 — docs describe a newer Inno); all fixed,
+and the [Code] is now audited against the 6.7.1 source tree at the
+exact version tag + its pinned Pascal Script submodule, not the current
 docs. Next fresh run is the compile check for the whole [Code] rewrite.
 
 Owner smoke test round 2 (2026-12-25, new installer): two more failures,
