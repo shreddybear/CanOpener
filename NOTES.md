@@ -966,3 +966,23 @@ State: the published release app-2026-12-25 is STILL the stale one from
 8b4286b (see CRITICAL note above) and predates everything here too. A
 fresh workflow_dispatch run from current main is required before the
 owner re-tests Windows; do not certify from the current release.
+
+## 2026-12-25 (cont.) — CI run after the round-2 push: Inno compile failure, fixed
+
+The fresh run's windows job failed at ISCC (Inno 6.7.1): "Error on line 53
+... 'BEGIN' expected." Root cause: `;`-prefixed lines are comments only in
+Inno's SCRIPT sections ([Files] etc.) — the [Code] section is Pascal, where
+`;` is a statement separator, so the four `;` comment blocks I had written
+there (mirroring the [Files] comment style) were garbage to the compiler.
+(The 7b0fd72 .iss — which CI had never actually compiled, since it merged
+after the last green run — had no comments in [Code] at all, so this went
+unnoticed.) Fix: converted all four [Code] comment blocks to Pascal `{ }`
+block comments (no `{`/`}` inside the comment text — Pascal comments do not
+nest, so the original "Clients\{guid}\pv" wording would have terminated the
+comment early), and swapped `Cardinal` for `Integer` in FileMissingOrSmall
+(Cardinal is not in Inno Pascal's documented type list; Integer covers the
+thresholds used). Everything else in the [Code] re-verified: try/finally
+(exact pattern from the official FindFirst example), const arrays of String,
+StrToIntDef, HKLM64, RegQueryStringValue, MsgBox(text, typ, buttons),
+Exec(..., ewWaitUntilTerminated, RC), preprocessor {#...} inside [Code]
+strings. Needs: one more run.

@@ -196,13 +196,26 @@ screenshots, one push per root cause):
   file touched is `packaging/CanOpener.iss` — nothing outside the
   installer (owner's "only touched the installer" belief CONFIRMED).
   Final logic is behaviourally equivalent to the intent: a real ~2 MB
-  bootstrapper passes, a 94 KB error page fails, a missing file skips
-  the [Run] step.
+   bootstrapper passes, a 94 KB error page fails, a missing file skips
+   the [Run] step.
+- #11 (round-2 push, 2026-12-25): ISCC (Inno 6.7.1) rejected the
+  rewritten [Code] — "Error on line 53: 'BEGIN' expected": `;` lines are
+  comments only in Inno's SCRIPT sections; [Code] is Pascal, where `;` is
+  a statement separator (the [Files]-style `;` comment blocks carried
+  into [Code] were the defect). Fixed: all four [Code] comments are now
+  Pascal `{ }` blocks (no braces inside — comments don't nest), and
+  `Cardinal` → `Integer` (not in Inno Pascal's documented types). Note
+  for the future: the 7b0fd72 .iss was NEVER CI-compiled (it merged
+  after the last green run) — the FindFirst form was doc-audited, not
+  machine-verified, until this run.
 
 Owner status (2026-12-25): all five build jobs green + release published,
 but the published release is stale (see CRITICAL note) — A2 stays IN
 PROGRESS until a fresh run republishes and mac+windows are certified
-as-installed.
+as-installed. First fresh run after the round-2 push FAILED the windows
+job at ISCC (battle log #11: `;` comments are invalid in [Code] —
+Pascal); fixed and pushed. Next fresh run is the compile check for the
+whole [Code] rewrite.
 
 Owner smoke test round 2 (2026-12-25, new installer): two more failures,
 both fixed (details in NOTES.md "round 2"): (1) "problem installing
