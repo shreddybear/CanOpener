@@ -242,7 +242,13 @@ def create_app(db_path: str) -> Flask:
         # killing the process. Close the database first (flushes the WAL),
         # then stop the listening servers; the process exits when the entry
         # point's serve loop returns (desktop window: closing the window).
-        print("[shutdown] requested from the web interface — stopping the server", flush=True)
+        # The UI tells us who is asking (desktop window vs a browser tab) —
+        # logged here for diagnostics; the window closes itself, a browser
+        # shows a plain farewell.
+        d = request.get_json(silent=True) or {}
+        mode = d.get("mode")
+        who = "the desktop window" if mode == "window" else "a browser tab"
+        print(f"[shutdown] requested from {who} — stopping the app", flush=True)
         try:
             with _LOCK:
                 if _CON["con"] is not None:
@@ -256,7 +262,7 @@ def create_app(db_path: str) -> Flask:
             except Exception as e:
                 print(f"[shutdown] server stop: {type(e).__name__}: {e}", flush=True)
         print("[shutdown] servers stopped, database closed — exiting", flush=True)
-        return jsonify({"ok": True, "message": "shutting down"})
+        return jsonify({"ok": True, "message": "shutting down", "mode": mode})
 
     @app.route("/api/sources")
     def api_sources():

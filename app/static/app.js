@@ -41,23 +41,43 @@ $("btn-console").addEventListener("click", () => setConsole($("console").classLi
 // graceful stop: the packaged app has no console, so this is the clean way
 // to shut the server down (and, in the desktop window, to close the app)
 async function doStop() {
-  const msg = "Stop CanOpener? The local server is stopped and the database closed. In the desktop window the app closes too.";
-  if (!confirm(msg)) return;
+  // An in-app confirm, not the browser's confirm(): in the desktop window
+  // the native dialog carries the raw URL as its title, and the average
+  // user doesn't care about the word "server" — they care about the app.
+  const inWindow = !!window.pywebview;
+  const ok = await new Promise((resolve) => {
+    modal(
+      `<div style="font-size:15px;font-weight:600;">Quit CanOpener?</div>
+       <div style="margin:10px 0 18px;color:var(--dim);font-size:13px;line-height:1.5;">
+         ${inWindow
+           ? "This closes the app. Your data is saved."
+           : "This stops CanOpener on this computer. You can close this tab afterwards."}
+       </div>
+       <div style="display:flex;gap:10px;justify-content:flex-end;">
+         <button id="stop-no">Cancel</button>
+         <button id="stop-yes" class="primary">Quit</button>
+       </div>`
+    );
+    $("stop-no").addEventListener("click", () => { closeModal(); resolve(false); });
+    $("stop-yes").addEventListener("click", () => { closeModal(); resolve(true); });
+  });
+  if (!ok) return;
   try {
-    const r = await api("/api/shutdown", { method: "POST" });
-    clog("shutdown: " + (r && r.message ? r.message : "accepted"), "ok");
+    await api("/api/shutdown", { method: "POST", body: { mode: inWindow ? "window" : "browser" } });
+    clog(inWindow ? "CanOpener stopped — closing the app" : "CanOpener stopped", "ok");
   } catch (e) {
-    clog("shutdown failed: " + e.message, "err");
+    clog("stop failed: " + e.message, "err");
+    toast("Stop failed: " + e.message);
     return;
   }
   setTimeout(() => {
-    if (window.pywebview) {
-      window.close();  // desktop window: closing it ends the app
+    if (inWindow) {
+      window.close();  // desktop window: the process exits, nothing shown
     } else {
       document.body.innerHTML =
-        "<p style='font-family: system-ui, sans-serif; padding: 3em;'>CanOpener server stopped. You can close this tab.</p>";
+        "<p style='font-family: system-ui, sans-serif; padding: 3em;'>CanOpener has stopped. You can close this tab.</p>";
     }
-  }, 600);
+  }, 400);
 }
 $("btn-stop").addEventListener("click", doStop);
 $("c-fab").addEventListener("click", () => setConsole(true));
