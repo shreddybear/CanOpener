@@ -83,14 +83,30 @@ def _norm(term: str) -> str:
 
 
 def resolve_entity(con, name: str) -> list[str]:
+    """Every norm that is the same entity as `name` under the active merges —
+    the connected component of the merge graph, walked until nothing new is
+    found, so chained merges (A->B, B->C) resolve fully and cycles terminate."""
     n = _norm(name)
     out = {n}
-    row = _one(con, "SELECT source_entity FROM merge_events WHERE target_entity = ? AND reverted_at IS NULL", [n])
-    if row:
-        out.add(row["source_entity"])
-    row = _one(con, "SELECT target_entity FROM merge_events WHERE source_entity = ? AND reverted_at IS NULL", [n])
-    if row:
-        out = {row["target_entity"]} | {a["source_entity"] for a in _query(con, "SELECT source_entity FROM merge_events WHERE target_entity = ? AND reverted_at IS NULL", [row["target_entity"]])}
+    frontier = {n}
+    while frontier:
+        ph = ",".join("?" * len(frontier))
+        rows = _query(
+            con,
+            f"""
+            SELECT source_entity, target_entity FROM merge_events
+            WHERE reverted_at IS NULL
+              AND (source_entity IN ({ph}) OR target_entity IN ({ph}))
+            """,
+            list(frontier) + list(frontier),
+        )
+        nxt = set()
+        for r in rows:
+            for side in (r["source_entity"], r["target_entity"]):
+                if side not in out:
+                    nxt.add(side)
+        out |= nxt
+        frontier = nxt
     return sorted(out)
 
 
