@@ -38,6 +38,38 @@ function setConsole(open) {
 
 $("btn-console").addEventListener("click", () => setConsole($("console").classList.contains("hidden")));
 
+// Progress bars (top of the console panel): a bar appears when work starts,
+// fills as it runs, holds full for a beat when it finishes, then fades out.
+// indeterminate (the sliding bar) for work with no real progress — a single
+// DB query; determinate for work that reports (portals done X of N, install %).
+function pbar(label) {
+  const host = $("a-bars");
+  const el = document.createElement("div");
+  el.className = "pbar";
+  el.innerHTML = `<div class="pl"><span class="pt">${esc(label)}</span><span class="ps dim"></span></div>
+    <div class="ptrack"><div class="pfill ind"></div></div>`;
+  host.appendChild(el);
+  const t0 = performance.now();
+  return {
+    set(pct, note) {
+      el.querySelector(".pfill").classList.remove("ind");
+      el.querySelector(".pfill").style.width = Math.max(0, Math.min(100, pct)) + "%";
+      if (note) el.querySelector(".ps").textContent = note;
+    },
+    note(n) { el.querySelector(".ps").textContent = n; },
+    done(label) {
+      const secs = Math.round((performance.now() - t0) / 100) / 10;
+      const f = el.querySelector(".pfill");
+      f.classList.remove("ind");
+      f.style.width = "100%";
+      el.querySelector(".ps").textContent = label || secs.toFixed(1) + "s";
+      el.classList.add("done");
+      setTimeout(() => { el.classList.add("fade"); setTimeout(() => el.remove(), 700); }, 2500);
+    },
+    kill() { el.remove(); },
+  };
+}
+
 // graceful stop: the packaged app has no console, so this is the clean way
 // to shut the server down (and, in the desktop window, to close the app)
 async function doStop() {
@@ -183,12 +215,27 @@ document.addEventListener("click", (e) => {
 });
 $("btn-help").addEventListener("click", () => $("search-help").classList.toggle("hidden"));
 
+// the auto-live label tells the truth: when every portal source already has
+// local data there is nothing live to fetch, and it says so instead of
+// silently doing nothing
+function updateAutoLiveNote() {
+  const el = $("autolive-note");
+  const lb = $("autolive-label");
+  if (!el || !SOURCES.length) return;
+  const targets = SOURCES.filter((s) => s.live && (s.live_count ?? 0) === 0);
+  el.textContent = targets.length ? "auto-live" : "auto-live — all portal sources already local";
+  if (lb) lb.title = targets.length
+    ? "Searches also query the official portal, live, for the sources with no local data"
+    : "Every source with a live portal already has local data, so searches run locally. This note updates when local data changes.";
+}
+
 async function loadSources() {
   const data = await api("/api/sources");
   SOURCES = data.sources;
   QUEUED = data.queued || [];
   renderSourceFlyout();
   updateSrcBtn();
+  updateAutoLiveNote();
   const tbody = document.querySelector("#src-table tbody");
   tbody.innerHTML = SOURCES.map((s) => `
     <tr class="clickable" data-src="${esc(s.source_id)}">
@@ -249,6 +296,7 @@ function showSrcDetail(id) {
   if (ub) ub.addEventListener("click", async () => {
     const st = $("src-update-status");
     ub.disabled = true;
+    const bar = pbar("Update — " + s.source_id);
     st.textContent = "Fetching the latest official file — this can take a few minutes…";
     clog(`update ${s.source_id}: started`, "info");
     try {
@@ -256,10 +304,12 @@ function showSrcDetail(id) {
       st.textContent = `Done: +${(r.new_records ?? 0).toLocaleString()} new records ` +
         `(snapshot ${fmtDate(r.snapshot_at)}, via ${r.via === "live" ? "live host" : "archived official copy"})`;
       clog(`update ${s.source_id}: +${r.new_records} new records`, "ok");
+      bar.done("+" + (r.new_records ?? 0).toLocaleString() + " new record(s)");
       loadSources();
     } catch (e) {
       st.textContent = "Update failed: " + e.message;
       clog(`update ${s.source_id}: failed (${e.message})`, "err");
+      bar.done("failed");
     }
     ub.disabled = false;
   });
@@ -302,6 +352,10 @@ async function doSearch(force, label) {
   SEARCH_BUSY = true;
   const btn = $("btn-search");
   if (btn) { btn.disabled = true; btn.textContent = "Searching…"; }
+  const what = label || (dsl.entity ? `entity "${dsl.entity}"` : dsl.q ? `"${dsl.q}"` : "(filters only)");
+  const bar = pbar("Search — " + what);
+  let finished = false;
+  const finish = (lbl) => { finished = true; bar.done(lbl); };
   try {
     const qs = new URLSearchParams(Object.fromEntries(Object.entries(dsl).filter(([, v]) => v != null && v !== "")));
     qs.set("limit", "100");
@@ -313,52 +367,64 @@ async function doSearch(force, label) {
       clog("local search failed: " + e.message, "err");
       throw e;
     }
-    const what = label || (dsl.entity ? `entity "${dsl.entity}"` : dsl.q ? `"${dsl.q}"` : "(filters only)");
+    const localMs = Math.round(performance.now() - t0);
     const srcNote = SEL_SOURCES.size && SEL_SOURCES.size < SOURCES.length ? ` · ${SEL_SOURCES.size} source(s)` : "";
-    clog(`local search: ${what}${srcNote} — ${res.totals ? res.totals.records.toLocaleString() : res.rows.length} record(s) in ${Math.round(performance.now() - t0)} ms`, "ok");
-  cur = { dsl, ...res };
-  const orderLabel = { date_desc: "newest first", date_asc: "oldest first", amount_desc: "largest amount first", amount_asc: "smallest amount first" }[dsl.order || "date_desc"];
-  $("totals").innerHTML = res.totals
-    ? `<b>${res.totals.records.toLocaleString()}</b> record${res.totals.records === 1 ? "" : "s"} (local) · amount <b>$${fmtMoney(res.totals.amount)}</b> · showing ${res.rows.length} (${orderLabel})`
-    : (res.rows.length ? `<b>${res.rows.length}</b> records` : "No matches — try the <b>other</b> field (keyword finds mentions, entity finds involved people/orgs), broaden the dates, or check the Sources tab for what's actually in your local data.");
-  renderRows(res.rows);
+    clog(`local search: ${what}${srcNote} — ${res.totals ? res.totals.records.toLocaleString() : res.rows.length} record(s) in ${localMs} ms`, "ok");
+    cur = { dsl, ...res };
+    const orderLabel = { date_desc: "newest first", date_asc: "oldest first", amount_desc: "largest amount first", amount_asc: "smallest amount first" }[dsl.order || "date_desc"];
+    $("totals").innerHTML = res.totals
+      ? `<b>${res.totals.records.toLocaleString()}</b> record${res.totals.records === 1 ? "" : "s"} (local) · amount <b>$${fmtMoney(res.totals.amount)}</b> · showing ${res.rows.length} (${orderLabel})`
+      : (res.rows.length ? `<b>${res.rows.length}</b> records` : "No matches — try the <b>other</b> field (keyword finds mentions, entity finds involved people/orgs), broaden the dates, or check the Sources tab for what's actually in your local data.");
+    renderRows(res.rows);
 
-  // one search covers everything: sources set to Live (live-capable, no local
-  // data) are queried at their official portal in parallel, for the same
-  // selection — the Sources picker drives both local and live
-  const liveTargets = SOURCES.filter((s) =>
-    s.live && (s.live_count ?? 0) === 0 &&
-    (!SEL_SOURCES.size || SEL_SOURCES.has(s.source_id)));
-  if ($("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
-    clog(`live: querying ${liveTargets.length} official portal(s) in parallel — ${liveTargets.map((m) => m.source_id).join(", ")}`, "warn");
-    const t1 = performance.now();
-    const perSource = await Promise.all(liveTargets.map(async (s) => {
-      try {
-        const r = await api("/api/live/" + s.source_id, { method: "POST", body: { query: dsl.q || dsl.entity, consent: true } });
-        clog(`live: ${s.source_id} — ${r.fetched} results, ${r.cached} newly cached (one-shot retention: 30 d unless kept)`, "ok");
-        return r.rows;
-      } catch (e) {
-        clog(`live: ${s.source_id} failed: ${e.message}`, "err");
-        return [];
+    // one search covers everything: sources set to Live (live-capable, no local
+    // data) are queried at their official portal in parallel, for the same
+    // selection — the Sources picker drives both local and live
+    const liveTargets = SOURCES.filter((s) =>
+      s.live && (s.live_count ?? 0) === 0 &&
+      (!SEL_SOURCES.size || SEL_SOURCES.has(s.source_id)));
+    if ($("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
+      bar.set(50, "local done · " + localMs + " ms");
+      clog(`live: querying ${liveTargets.length} official portal(s) in parallel — ${liveTargets.map((m) => m.source_id).join(", ")}`, "warn");
+      const t1 = performance.now();
+      let liveDone = 0;
+      const perSource = await Promise.all(liveTargets.map(async (s) => {
+        try {
+          const r = await api("/api/live/" + s.source_id, { method: "POST", body: { query: dsl.q || dsl.entity, consent: true } });
+          clog(`live: ${s.source_id} — ${r.fetched} results, ${r.cached} newly cached (one-shot retention: 30 d unless kept)`, "ok");
+          return r.rows;
+        } catch (e) {
+          clog(`live: ${s.source_id} failed: ${e.message}`, "err");
+          return [];
+        } finally {
+          liveDone++;
+          bar.set(50 + Math.round(50 * liveDone / liveTargets.length),
+            "live portals " + liveDone + " of " + liveTargets.length);
+        }
+      }));
+      const liveMs = Math.round(performance.now() - t1);
+      clog(`live: portals done in ${liveMs} ms`, "ok");
+      const extra = [];
+      perSource.forEach((rows) => extra.push(...rows));
+      if (extra.length) {
+        const seen = new Set(cur.rows.map((r) => r.record_id));
+        const merged = [...cur.rows, ...extra.filter((r) => !seen.has(r.record_id))];
+        renderRows(merged);
+        cur.rows = merged;
+        $("totals").innerHTML += ` · <b>${extra.length}</b> from the live portal`;
       }
-    }));
-    clog(`live: portals done in ${Math.round(performance.now() - t1)} ms`, "ok");
-    const extra = [];
-    perSource.forEach((rows) => extra.push(...rows));
-    if (extra.length) {
-      const seen = new Set(cur.rows.map((r) => r.record_id));
-      const merged = [...cur.rows, ...extra.filter((r) => !seen.has(r.record_id))];
-      renderRows(merged);
-      cur.rows = merged;
-      $("totals").innerHTML += ` · <b>${extra.length}</b> from the live portal`;
-    }
-    } else if (!$("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
-      $("totals").innerHTML += ` · ${liveTargets.length} live source(s) not searched — tick <b>auto-live</b> to query the official portal`;
+      finish(`${localMs} ms local + ${liveMs} ms live`);
+    } else {
+      if (!$("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
+        $("totals").innerHTML += ` · ${liveTargets.length} live source(s) not searched — tick <b>auto-live</b> to query the official portal`;
+      }
+      finish(localMs + " ms");
     }
     LAST_DSL = sig;
   } finally {
     SEARCH_BUSY = false;
     if (btn) { btn.disabled = false; btn.textContent = "Search"; }
+    if (!finished) bar.kill();
   }
 }
 
@@ -945,11 +1011,14 @@ $("btn-watch-add").addEventListener("click", async () => {
 
 $("btn-watch-scan").addEventListener("click", async () => {
   const btn = $("btn-watch-scan"); btn.disabled = true; btn.textContent = "Scanning…";
+  const bar = pbar("Watchlist scan");
+  const t0 = performance.now();
   try {
     const r = await api("/api/watch/scan", { method: "POST", body: {} });
+    bar.done(Math.round(performance.now() - t0) + " ms · " + (r.new_hits || 0) + " new flag(s)");
     toast(`Scan done — ${r.new_hits} new flags`);
     loadWatch();
-  } catch (e) { toast("Scan error: " + e.message, "err"); }
+  } catch (e) { toast("Scan error: " + e.message, "err"); bar.done("failed"); }
   finally { btn.disabled = false; btn.textContent = "Re-scan now"; }
 });
 
@@ -1212,11 +1281,15 @@ function dmFinish() {
   clog("started — live only (no bulk download)", "ok");
 }
 
+let DM_BAR = null;
+
 function dmProgress() {
   $("dm-prog").classList.remove("hidden");
   $("dm-fill").style.width = "0%";
   $("dm-prog-msg").textContent = "Running in the background — the app keeps working.";
   $("dm-start").disabled = true;
+  if (DM_BAR) DM_BAR.kill();
+  DM_BAR = pbar("Data install");
   if (DM_TIMER) clearInterval(DM_TIMER);
   DM_TIMER = setInterval(dmPollProgress, 1500);
   dmPollProgress();
@@ -1226,6 +1299,10 @@ async function dmPollProgress() {
   let st;
   try { st = await api("/api/data/status"); }
   catch { return; }
+  if (DM_BAR) {
+    const bit = st.total ? (st.index + 1) + "/" + st.total + " · " : "";
+    DM_BAR.set(st.percent || 0, bit + (st.percent || 0) + "%");
+  }
   $("dm-fill").style.width = (st.percent || 0) + "%";
   const phaseText = {
     downloading: "downloading", fetching: "fetching from the official source",
@@ -1257,11 +1334,13 @@ async function dmPollProgress() {
     clog(`data install: ${(st.done || []).length} source(s) installed, ${(st.records || 0).toLocaleString()} records${skipped ? ` · ${skipped} skipped (already installed)` : ""}${failed ? " · failed: " + failed : ""}`, failed ? "warn" : "ok");
     localStorage.setItem("canopener.onboarded", "1");
     $("dm-prog-msg").textContent = `Done — ${(st.records || 0).toLocaleString()} records installed${skipped ? ` · ${skipped} skipped` : ""}${failed ? " · failed: " + failed : ""}`;
+    if (DM_BAR) { DM_BAR.done((st.records || 0).toLocaleString() + " records"); DM_BAR = null; }
     setTimeout(() => location.reload(), 1200);
   } else if (st.state === "error") {
     clearInterval(DM_TIMER); DM_TIMER = null;
     $("dm-start").disabled = false;
     $("dm-prog-msg").textContent = "That didn't work: " + (st.error || "unknown error");
+    if (DM_BAR) { DM_BAR.done("failed"); DM_BAR = null; }
   }
 }
 

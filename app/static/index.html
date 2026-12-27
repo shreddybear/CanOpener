@@ -79,7 +79,7 @@
       <button id="btn-save" title="Save this search">Save</button>
       <button id="btn-preset" title="Suggest a group from this search">Group</button>
       <button id="btn-help" title="How search works" style="border-radius:50%;width:28px;height:28px;padding:0">?</button>
-      <label class="autolive" title="When checked, a search also queries the official portal, live, for the selected sources that have no local data"><input type="checkbox" id="f-autolive" checked> auto-live</label>
+      <label class="autolive" id="autolive-label" title="When checked, a search also queries the official portal, live, for the selected sources that have no local data"><input type="checkbox" id="f-autolive" checked> <span id="autolive-note">auto-live</span></label>
     </div>
     <div id="search-help" class="panel hidden">
       <div><b>How the two search fields work</b></div>
@@ -389,6 +389,7 @@
     <button id="c-clear">Clear</button>
     <button id="c-close" title="close (reopen with Console in the header)">✕</button>
   </div>
+  <div id="a-bars"></div>
   <div id="c-body"></div>
 </div>
 <button id="c-fab" class="hidden" title="open the console">▣</button>
