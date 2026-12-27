@@ -965,7 +965,10 @@ def fetch_committee_evidence(dest: pathlib.Path, print=print) -> pathlib.Path:
                 "url": "www.ourcommons.ca/Content/Committee/",
                 "matchType": "prefix",
                 "fl": "timestamp,original",
-                "filter": "statuscode:200",
+                # no statuscode filter, unlike the other CDX queries: the
+                # archive holds these evidence pages as redirects (the 300
+                # most recent captures are 301/302/none, zero 200s), so a
+                # 200-only filter would enumerate nothing
                 "filter": "original:.*Evidence.*",
                 "collapse": "urlkey",
                 "limit": "300000",
