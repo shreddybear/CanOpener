@@ -80,7 +80,8 @@ _RULE_EVAL = """
     END
 """
 
-_GUARD = "r.keep_flag = FALSE AND r.record_id NOT IN (SELECT record_id FROM purge_marks)"
+# keep flags live in record_keeps (survive re-ingest), not on the row
+_GUARD = "r.record_id NOT IN (SELECT record_id FROM record_keeps) AND r.record_id NOT IN (SELECT record_id FROM purge_marks)"
 
 
 def _affected_query(select: str, group_by: str = "") -> str:
@@ -265,7 +266,21 @@ def purge(con: duckdb.DuckDBPyConnection, grace_seconds: int = DEFAULT_GRACE_SEC
 
 
 def set_keep_flag(con: duckdb.DuckDBPyConnection, record_id: str, keep: bool) -> None:
-    con.execute("UPDATE records SET keep_flag = ? WHERE record_id = ?", [keep, record_id])
+    """Live in record_keeps, not on records, so a re-ingest (which deletes
+    and re-inserts a source's rows) can never wipe a keep flag."""
+    if keep:
+        con.execute(
+            "INSERT INTO record_keeps (record_id) VALUES (?) ON CONFLICT (record_id) DO NOTHING",
+            [record_id],
+        )
+    else:
+        con.execute("DELETE FROM record_keeps WHERE record_id = ?", [record_id])
+
+
+def has_keep_flag(con: duckdb.DuckDBPyConnection, record_id: str) -> bool:
+    return bool(
+        con.execute("SELECT 1 FROM record_keeps WHERE record_id = ?", [record_id]).fetchone()
+    )
 
 
 def seed_live_retention_policy(con: duckdb.DuckDBPyConnection, days: int = 30) -> str | None:

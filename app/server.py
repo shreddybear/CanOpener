@@ -251,6 +251,20 @@ def create_app(db_path: str) -> Flask:
         con.execute("CREATE INDEX IF NOT EXISTS idx_group_members ON group_members(group_id, record_id)")
     except Exception:
         pass
+    try:
+        con.execute("CREATE TABLE IF NOT EXISTS record_keeps (record_id VARCHAR PRIMARY KEY, kept_at TIMESTAMP WITH TIME ZONE DEFAULT now())")
+    except Exception:
+        pass
+    try:
+        # one-time migration: the keep flags used to be a column on records,
+        # which a re-ingest wiped. Move any existing flags into the table.
+        con.execute(
+            "INSERT INTO record_keeps (record_id) "
+            "SELECT record_id FROM records WHERE keep_flag = TRUE "
+            "ON CONFLICT (record_id) DO NOTHING"
+        )
+    except Exception:
+        pass
     con.close()
     _seed_sources(db_path)
     threading.Thread(target=_scheduler_loop, args=(db_path,), daemon=True).start()
@@ -386,6 +400,8 @@ def create_app(db_path: str) -> Flask:
             [rid],
         )
         r["purged"] = bool(_one(con, "SELECT COUNT(*) AS n FROM purge_marks WHERE record_id = ?", [rid])["n"])
+        # keep flag lives in record_keeps (survives re-ingest), not on the row
+        r["keep_flag"] = retention.has_keep_flag(con, rid)
         # plain-language narrative, built only from this record's own facts
         # and verbatim text. Provider is pluggable (?provider=name) — an
         # LLM-assisted one would register itself and be selectable here.

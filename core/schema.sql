@@ -73,6 +73,13 @@ CREATE TABLE IF NOT EXISTS purge_marks (
     marked_at TIMESTAMP WITH TIME ZONE DEFAULT now()
 );
 
+-- "Keep forever" flags live here, not on records, so a re-ingest
+-- (delete + re-insert of a source's rows) can never wipe them.
+CREATE TABLE IF NOT EXISTS record_keeps (
+    record_id VARCHAR PRIMARY KEY,
+    kept_at TIMESTAMP WITH TIME ZONE DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS groups (
     group_id VARCHAR PRIMARY KEY,
     name VARCHAR NOT NULL,
