@@ -524,10 +524,12 @@ def create_app(db_path: str) -> Flask:
         if inserted:
             with _LOCK:
                 dbmod.add_entity_norms(con, sorted(new_norms))
-        with _LOCK:
-            con.execute(
-                "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = 'ati') WHERE source_id = 'ati'"
-            )
+                # the section that just grew, not 'ati' (which this once
+                # updated no matter which portal the cards came from)
+                con.execute(
+                    "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = ?) WHERE source_id = ?",
+                    [section, section],
+                )
         watch_res = None
         with _LOCK:
             try:
