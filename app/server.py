@@ -1476,9 +1476,16 @@ def create_app(db_path: str) -> Flask:
         except Exception as e:
             return False, f"prebuilt data release check failed ({type(e).__name__}: {e})"
 
+    def _install_in_flight() -> bool:
+        with _DATA_LOCK:
+            return _DATA_THREAD["t"] is not None and _DATA_THREAD["t"].is_alive()
+
     @app.route("/api/data/install", methods=["POST"])
     def api_data_install():
         d = request.get_json(silent=True) or {}
+        # reject a concurrent request before touching any install state
+        if _install_in_flight():
+            return jsonify(_data_status()), 409
         modes = d.get("modes") or {}
         jobs = []
         for sid, mode in modes.items():
@@ -1506,25 +1513,31 @@ def create_app(db_path: str) -> Flask:
             _data_install_log(f"nothing to do — {len(skipped_pre)} source(s) already installed (force not set)")
             return jsonify({"ok": True, "jobs": 0, "skipped": skipped_pre})
         jobs = kept
-        with _DATA_LOCK:
-            _DATA_FORCE["force"] = force
-            _DATA["skipped"] = [dict(s) for s in skipped_pre]
+        # the pre-flight probe can take up to its timeout; it must not write
+        # install state, or it could mark an in-flight run as an error
         prebuilt = [sid for sid, mode in jobs if mode == "prebuilt"]
+        probe_error = None
         if prebuilt:
             url = pieces_mod.piece_url(prebuilt[0])
             if url.startswith("http"):  # a local CANOPENER_PIECES_DIR needs no probe
                 ok, why = _prebuilt_reachable(url)
                 if not ok:
-                    _data_install_log(f"pre-flight probe failed: {why}")
-                    with _DATA_LOCK:
-                        _DATA.update(state="error", error=why, percent=0, index=0,
-                                     total=len(jobs), source=None, phase=None,
-                                     message=why, done=[], failed=[], records=0,
-                                     started_at=time.time(), finished_at=None)
-                    return jsonify(_data_status())
+                    probe_error = why
         with _DATA_LOCK:
+            # re-check under the same lock that starts the thread — a run
+            # may have begun while the probe was in flight
             if _DATA_THREAD["t"] is not None and _DATA_THREAD["t"].is_alive():
                 return jsonify(_data_status()), 409
+            if probe_error is not None:
+                _data_install_log(f"pre-flight probe failed: {probe_error}")
+                _DATA.update(state="error", error=probe_error, percent=0, index=0,
+                             total=len(jobs), source=None, phase=None,
+                             message=probe_error, done=[], failed=[], records=0,
+                             started_at=time.time(), finished_at=None)
+                return jsonify(_data_status())
+            # state is written only here, once it is certain the run will start
+            _DATA_FORCE["force"] = force
+            _DATA["skipped"] = [dict(s) for s in skipped_pre]
             _DATA.update(
                 state="running", index=0, total=len(jobs), source=None, phase="starting",
                 percent=0, bytes_done=0, bytes_total=0, message=f"Starting {len(jobs)} source(s)…",
