@@ -63,7 +63,29 @@ def sync_entity_norms(con: duckdb.DuckDBPyConnection) -> int:
     con.execute(
         "INSERT INTO entity_norms "
         "SELECT DISTINCT entity_norm FROM entity_mentions "
+        "WHERE entity_norm IS NOT NULL "
         "EXCEPT SELECT entity_norm FROM entity_norms"
+    )
+    return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
+
+
+def sync_entity_norms_for_source(con: duckdb.DuckDBPyConnection, source_id: str) -> int:
+    """The source-scoped sync: only the norms this source just loaded.
+
+    The ingest/update paths call this so each one keeps entity_norms
+    current without re-scanning the whole mention table. Idempotent.
+    """
+    _ensure_entity_norms(con)
+    con.execute(
+        """
+        INSERT INTO entity_norms
+        SELECT DISTINCT m.entity_norm
+        FROM entity_mentions m
+        JOIN records r ON r.record_id = m.record_id
+        WHERE r.source_id = ? AND m.entity_norm IS NOT NULL
+        EXCEPT SELECT entity_norm FROM entity_norms
+        """,
+        [source_id],
     )
     return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
 

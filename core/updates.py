@@ -96,7 +96,8 @@ def load_only_new(con, connector) -> None:
     """Run an only_new load as one transaction, the way
     ConnectorBase.ingest does. A failure mid-load rolls back the whole
     thing — records never arrive without their mentions, and the
-    next update's only_new filter never skips them for good."""
+    next update's only_new filter never skips them for good. After the
+    commit, the source's fresh norms land in entity_norms (B5)."""
     con.execute("BEGIN TRANSACTION")
     try:
         connector.load(con)
@@ -104,6 +105,9 @@ def load_only_new(con, connector) -> None:
     except Exception:
         con.execute("ROLLBACK")
         raise
+    from core import db as dbmod
+
+    dbmod.sync_entity_norms_for_source(con, connector.SPEC.source_id)
 
 
 def update_lobbying_mcr(base_dir, con, print=print) -> dict:

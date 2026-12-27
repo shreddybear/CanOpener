@@ -52,6 +52,9 @@ class ConnectorBase:
         except Exception:
             con.execute("ROLLBACK")
             raise
+        from core import db as dbmod
+
+        dbmod.sync_entity_norms_for_source(con, self.SPEC.source_id)
         total = con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [self.SPEC.source_id]).fetchone()[0]
         dr = con.execute(
             "SELECT MIN(record_date), MAX(record_date) FROM records WHERE source_id = ?", [self.SPEC.source_id]
