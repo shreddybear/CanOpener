@@ -85,22 +85,38 @@ class ContractsConnector(ConnectorBase):
             [self.mirror_url or None, self.snapshot_at, self.fetch_method],
         )
 
+        # Both supplier names go in — they are genuinely different strings
+        # on most rows — but at most one mention per (record, norm): when the
+        # standardized and legal names normalize to the same entity (96,243
+        # rows in the 2026-12 dataset) the standardized one wins. The
+        # referenceNumber guard matches the records insert, so a row the
+        # records table skipped can never leave a mention behind.
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24),
-                   NULLIF(UPPER("supplierStandardizedName-nomNormaliseFournisseur-eng"), ''), "supplierStandardizedName-nomNormaliseFournisseur-eng", 'org', 'supplier'
-            FROM cb
-            WHERE NULLIF(TRIM("supplierStandardizedName-nomNormaliseFournisseur-eng"), '') IS NOT NULL
-            """
-        )
-        con.execute(
-            """
-            INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24),
-                   NULLIF(UPPER("supplierLegalName-nomLegalFournisseur-eng"), ''), "supplierLegalName-nomLegalFournisseur-eng", 'org', 'supplier'
-            FROM cb
-            WHERE NULLIF(TRIM("supplierLegalName-nomLegalFournisseur-eng"), '') IS NOT NULL
+            SELECT rec_id, norm, raw, 'org', 'supplier'
+            FROM (
+                SELECT rec_id, norm, raw,
+                       ROW_NUMBER() OVER (PARTITION BY rec_id, norm ORDER BY pr) AS rn
+                FROM (
+                    SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24) AS rec_id,
+                           UPPER("supplierStandardizedName-nomNormaliseFournisseur-eng") AS norm,
+                           "supplierStandardizedName-nomNormaliseFournisseur-eng" AS raw,
+                           0 AS pr
+                    FROM cb
+                    WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
+                      AND NULLIF(TRIM("supplierStandardizedName-nomNormaliseFournisseur-eng"), '') IS NOT NULL
+                    UNION ALL
+                    SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24) AS rec_id,
+                           UPPER("supplierLegalName-nomLegalFournisseur-eng") AS norm,
+                           "supplierLegalName-nomLegalFournisseur-eng" AS raw,
+                           1 AS pr
+                    FROM cb
+                    WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
+                      AND NULLIF(TRIM("supplierLegalName-nomLegalFournisseur-eng"), '') IS NOT NULL
+                ) c
+            ) d
+            WHERE rn = 1
             """
         )
         con.execute(
@@ -109,7 +125,8 @@ class ContractsConnector(ConnectorBase):
             SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24),
                    NULLIF(UPPER("contractingEntityName-nomEntitContractante-eng"), ''), "contractingEntityName-nomEntitContractante-eng", 'org', 'contracting_department'
             FROM cb
-            WHERE NULLIF(TRIM("contractingEntityName-nomEntitContractante-eng"), '') IS NOT NULL
+            WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
+              AND NULLIF(TRIM("contractingEntityName-nomEntitContractante-eng"), '') IS NOT NULL
             """
         )
         con.unregister("cb")
