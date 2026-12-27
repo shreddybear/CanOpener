@@ -223,6 +223,17 @@ def _parse_cards(section: str, html: str) -> list[dict]:
             if m and m.group(1) in MONTHS:
                 date = f"{m.group(2)}-{MONTHS[m.group(1)]:02d}-01"
             blob = " ".join([title, *fields.values()])
+        elif section == "contracts":
+            # the card is split at the supplier link, so its first <h3> is the
+            # supplier; "Organization" is the government institution the
+            # contract sits in
+            m = re.search(r"<h3>(.*?)</h3>", content, re.S)
+            if m:
+                s = _strip(m.group(1))
+                if s and not re.fullmatch(r"[$\d,.\s]+", s):
+                    fields["Supplier"] = s
+            if fields.get("Work Description"):
+                title = fields["Work Description"]
 
         cards.append(
             {
@@ -312,9 +323,11 @@ def entities_for(section: str, card: dict) -> list[tuple[str, str, str]]:
             if k in f:
                 add(f[k], "institution")
     elif section == "contracts":
+        if f.get("Supplier"):
+            add(f["Supplier"], "supplier")
         for k in ("Organization", "Organisation"):
             if k in f:
-                add(f[k], "supplier")
+                add(f[k], "institution")
     elif section == "ati":
         for k in ("Organization", "Organisme"):
             if k in f:
