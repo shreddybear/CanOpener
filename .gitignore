@@ -15,3 +15,11 @@ data/
 .DS_Store
 dist/
 build/
+
+# Internal docs & working state — live on this machine only, never in the repo
+NOTES.md
+WORKPLAN.md
+PREFLIGHT.md
+docs/runbooks/
+docs/work-order-night-1.md
+tools/verify_live.py
