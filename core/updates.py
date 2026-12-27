@@ -92,6 +92,20 @@ def _touch_source(con, source_id: str, total: int) -> None:
     )
 
 
+def load_only_new(con, connector) -> None:
+    """Run an only_new load as one transaction, the way
+    ConnectorBase.ingest does. A failure mid-load rolls back the whole
+    thing — records never arrive without their mentions, and the
+    next update's only_new filter never skips them for good."""
+    con.execute("BEGIN TRANSACTION")
+    try:
+        connector.load(con)
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
+
+
 def update_lobbying_mcr(base_dir, con, print=print) -> dict:
     import pathlib
 
@@ -107,7 +121,7 @@ def update_lobbying_mcr(base_dir, con, print=print) -> dict:
     from connectors.lobbying import LobbyingMcrConnector
 
     before = con.execute("SELECT COUNT(*) FROM records WHERE source_id='lobbying_mcr'").fetchall()[0][0]
-    LobbyingMcrConnector(str(dest), mirror_url=url, snapshot_at=snap, fetch_method=fm, only_new=True).load(con)
+    load_only_new(con, LobbyingMcrConnector(str(dest), mirror_url=url, snapshot_at=snap, fetch_method=fm, only_new=True))
     after = con.execute("SELECT COUNT(*) FROM records WHERE source_id='lobbying_mcr'").fetchall()[0][0]
     _touch_source(con, "lobbying_mcr", after)
     return {"source": "lobbying_mcr", "new_records": after - before,
@@ -128,7 +142,7 @@ def update_lobbying_reg(base_dir, con, print=print) -> dict:
     from connectors.lobbying_reg import LobbyingRegConnector
 
     before = con.execute("SELECT COUNT(*) FROM records WHERE source_id='lobbying_reg'").fetchall()[0][0]
-    LobbyingRegConnector(str(dest), mirror_url=REG_ZIP, snapshot_at=snap, fetch_method=fm, only_new=True).load(con)
+    load_only_new(con, LobbyingRegConnector(str(dest), mirror_url=REG_ZIP, snapshot_at=snap, fetch_method=fm, only_new=True))
     after = con.execute("SELECT COUNT(*) FROM records WHERE source_id='lobbying_reg'").fetchall()[0][0]
     _touch_source(con, "lobbying_reg", after)
     return {"source": "lobbying_reg", "new_records": after - before,
