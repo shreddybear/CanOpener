@@ -508,12 +508,12 @@ async function openRecord(id) {
   bindEntLinks($("drawer"));
   $("dr-close").onclick = () => $("drawer").classList.add("hidden");
   if ($("dr-report")) $("dr-report").onclick = () => window.Report && window.Report.open(r);
-  return r;
   $("dr-keep").onclick = async () => {
     await api("/api/records/" + id + "/keep", { method: "POST", body: { keep: !r.keep_flag } });
     toast(r.keep_flag ? "Keep flag removed" : "Record will never be purged");
     openRecord(id);
   };
+  return r;
 }
 
 /* ---------- entity dossier ---------- */
