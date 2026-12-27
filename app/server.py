@@ -586,17 +586,24 @@ def create_app(db_path: str) -> Flask:
         if len(norms) == 1 and not _one(con, "SELECT 1 FROM entity_mentions WHERE entity_norm = ? LIMIT 1", [norms[0]]):
             return jsonify({"error": "unknown entity"}), 404
         ph = ",".join("?" * len(norms))
+        # distinct records first: a record that carries two matching mention
+        # rows (two merged variants, or a duplicate mention) must count its
+        # amount once, not once per row
         stats = _one(
             con,
             f"""
-            SELECT COUNT(DISTINCT r.record_id) AS n,
-                   COALESCE(SUM(r.amount), 0) AS amt,
-                   MIN(r.record_date) AS dmin,
-                   MAX(r.record_date) AS dmax,
-                   string_agg(DISTINCT r.source_id, ', ') AS sources
-            FROM records r
-            JOIN entity_mentions em ON em.record_id = r.record_id
-            WHERE em.entity_norm IN ({ph})
+            WITH recs AS (
+                SELECT DISTINCT r.record_id, r.source_id, r.amount, r.record_date
+                FROM records r
+                JOIN entity_mentions em ON em.record_id = r.record_id
+                WHERE em.entity_norm IN ({ph})
+            )
+            SELECT COUNT(*) AS n,
+                   COALESCE(SUM(amount), 0) AS amt,
+                   MIN(record_date) AS dmin,
+                   MAX(record_date) AS dmax,
+                   string_agg(DISTINCT source_id, ', ') AS sources
+            FROM recs
             """,
             norms,
         )
@@ -629,6 +636,8 @@ def create_app(db_path: str) -> Flask:
             )
         else:
             co = []
+        # EXISTS keeps one row per record — a plain JOIN would list a record
+        # once per matching mention (two merged variants, a duplicate)
         top_rows = _query(
             con,
             f"""
@@ -637,8 +646,8 @@ def create_app(db_path: str) -> Flask:
                    (SELECT string_agg(em2.entity_raw || ' [' || COALESCE(em2.role, '') || ']', ', ')
                     FROM entity_mentions em2 WHERE em2.record_id = r.record_id LIMIT 8) AS entities
             FROM records r
-            JOIN entity_mentions em ON em.record_id = r.record_id
-            WHERE em.entity_norm IN ({ph})
+            WHERE EXISTS (SELECT 1 FROM entity_mentions em
+                          WHERE em.record_id = r.record_id AND em.entity_norm IN ({ph}))
             ORDER BY r.record_date DESC NULLS LAST, r.record_id
             LIMIT ?
             """,
