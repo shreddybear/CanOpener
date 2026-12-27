@@ -151,6 +151,36 @@ def build_search(
     return where_sql, params, lim
 
 
+def _entities_for(con: duckdb.DuckDBPyConnection, record_ids: list) -> dict:
+    """Entity chips (max 8 per record) for a set of record ids, one batched
+    query. The per-row correlated version costs ~1.7s for a 100-row page on
+    a 34M-row mentions table; this takes ~0.07s."""
+    if not record_ids:
+        return {}
+    quoted = ",".join("'" + str(r).replace("'", "''") + "'" for r in record_ids)
+    rows = con.execute(
+        f"""
+        SELECT record_id, string_agg(chip, ', ')
+        FROM (
+            SELECT record_id,
+                   entity_raw || ' [' || COALESCE(role, '') || ']' AS chip,
+                   ROW_NUMBER() OVER (PARTITION BY record_id ORDER BY entity_raw) AS rn
+            FROM entity_mentions
+            WHERE record_id IN ({quoted})
+        )
+        WHERE rn <= 8
+        GROUP BY record_id
+        """
+    ).fetchall()
+    return {r[0]: r[1] for r in rows}
+
+
+_PAGE_COLS = (
+    "record_id", "source_id", "title", "record_date", "amount", "currency",
+    "capture_date", "fetch_method", "source_url", "source_ref",
+)
+
+
 def run_search(con: duckdb.DuckDBPyConnection, dsl: dict, limit: int | None = None) -> dict:
     dsl = dict(dsl)
     # entity name(s) -> candidate norms up front, so the scan below only ever
@@ -163,6 +193,29 @@ def run_search(con: duckdb.DuckDBPyConnection, dsl: dict, limit: int | None = No
         if not dsl["entity_cands"]:
             return {"totals": {"records": 0, "amount": 0.0}, "rows": []}
     where_sql, params, lim = build_search(dsl, limit, alias="r")
+    # A bare start (no filters at all, default sort) must not materialize the
+    # whole table: the landing view is just the newest rows and the totals
+    # are one light pass. On a 13M-row DB the general path costs tens of
+    # seconds on EVERY app start — this makes it instant.
+    if where_sql == "1=1" and (dsl.get("order") or "date_desc") == "date_desc":
+        totals = con.execute(
+            "SELECT COUNT(*), COALESCE(SUM(amount),0) FROM records"
+        ).fetchone()
+        if not totals[0]:
+            return {"totals": {"records": 0, "amount": 0.0}, "rows": []}
+        rows = con.execute(
+            f"SELECT {', '.join(_PAGE_COLS)} FROM records "
+            "ORDER BY record_date DESC NULLS LAST, record_id LIMIT ?",
+            [lim],
+        ).fetchall()
+        out = [dict(zip(_PAGE_COLS, r)) for r in rows]
+        ents = _entities_for(con, [r["record_id"] for r in out])
+        for r in out:
+            r["entities"] = ents.get(r["record_id"])
+        return {
+            "totals": {"records": totals[0], "amount": float(totals[1] or 0)},
+            "rows": out,
+        }
     # one scan of records: materialize the match set (display columns only),
     # then the totals and the page are cheap queries over that set. The temp
     # name is unique per call — run_search is reachable without the app lock
@@ -171,8 +224,7 @@ def run_search(con: duckdb.DuckDBPyConnection, dsl: dict, limit: int | None = No
     try:
         con.execute(
             f"CREATE TEMP TABLE {tmp} AS "
-            "SELECT r.record_id, r.source_id, r.title, r.record_date, r.amount, "
-            "r.currency, r.capture_date, r.fetch_method, r.source_url, r.source_ref "
+            f"SELECT r.{', '.join(_PAGE_COLS)} "
             f"FROM records r WHERE {where_sql}",
             params,
         )
@@ -189,26 +241,19 @@ def run_search(con: duckdb.DuckDBPyConnection, dsl: dict, limit: int | None = No
         }
         order_sql = orders.get(dsl.get("order") or "date_desc", orders["date_desc"])
         rows = con.execute(
-            f"""
-            SELECT m.record_id, m.source_id, m.title, m.record_date, m.amount, m.currency,
-                   m.capture_date, m.fetch_method, m.source_url, m.source_ref,
-                   (SELECT string_agg(em.entity_raw || ' [' || COALESCE(em.role,'') || ']', ', ')
-                    FROM entity_mentions em WHERE em.record_id = m.record_id LIMIT 8) AS entities
-            FROM {tmp} m
-            ORDER BY {order_sql}
-            LIMIT ?
-            """,
+            f"SELECT {', '.join('m.' + c for c in _PAGE_COLS)} FROM {tmp} m "
+            f"ORDER BY {order_sql} LIMIT ?",
             [lim],
         ).fetchall()
     finally:
         con.execute(f"DROP TABLE IF EXISTS {tmp}")
-    cols = [
-        "record_id", "source_id", "title", "record_date", "amount", "currency",
-        "capture_date", "fetch_method", "source_url", "source_ref", "entities",
-    ]
+    out = [dict(zip(_PAGE_COLS, r)) for r in rows]
+    ents = _entities_for(con, [r["record_id"] for r in out])
+    for r in out:
+        r["entities"] = ents.get(r["record_id"])
     return {
         "totals": {"records": totals[0], "amount": float(totals[1] or 0)},
-        "rows": [dict(zip(cols, r)) for r in rows],
+        "rows": out,
     }
 
 

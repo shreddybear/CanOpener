@@ -146,7 +146,7 @@
         <option value="keep_all">keep everything</option>
         <option value="years_from_record">older than N years (from record date)</option>
         <option value="days_from_capture">older than N days (from capture date)</option>
-        <option value="one_shot">one-shot fetches only (after 1 day)</option>
+        <option value="one_shot">one-shot fetches only (after N days — default 30)</option>
       </select>
       <input id="pol-value" type="number" placeholder="N (years / days)" size="6">
       <label><input type="checkbox" id="pol-armed" checked> armed</label>
@@ -258,7 +258,7 @@
     </table></div>
 
     <h3 style="margin-top:18px">Anomalies</h3>
-    <h4 class="dim" style="margin:8px 0 4px">Contributions over the individual maximum ($1,750)</h4>
+    <h4 class="dim" style="margin:8px 0 4px">Contributions over the maximum (individual $1,750 · organization $5,000)</h4>
     <div class="tblwrap"><table class="grid" id="anom-over-table">
       <thead><tr><th>Donor</th><th>Amount</th><th>Party</th><th>Event</th><th>Date</th></tr></thead>
       <tbody><tr><td colspan="5" class="dim">—</td></tr></tbody>
@@ -334,7 +334,7 @@
           <div class="dm-bar"><div class="dm-fill" id="dm-fill"></div></div>
           <div class="dim" id="dm-prog-msg"></div>
         </div>
-        <div class="dm-foot"><b>Updates happen after the fact</b> — the Update button (Sources tab) refreshes your local sources from the latest official files, for the sources you chose, only when you say so.</div>
+        <div class="dm-foot"><b>Updates happen after the fact</b> — the Update button on each source's details (Sources tab) refreshes that source from the latest official files — for the sources you chose, only when you say so.</div>
       </div>
     </div>
   </div>

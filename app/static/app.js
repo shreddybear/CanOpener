@@ -286,14 +286,22 @@ function currentDsl() {
 }
 
 let SEARCH_BUSY = false;
+let LAST_DSL = null;
 
-async function doSearch() {
+// force: true for deliberate clicks/Enter, false for auto-triggers (filter
+// field changes) — auto-triggers skip re-running the exact same search
+// (e.g. Enter in the keyword box, then clicking away)
+async function doSearch(force, label) {
+  const dsl = currentDsl();
+  const sig = JSON.stringify(dsl);
+  if (force === false && sig === LAST_DSL) return;
   // one search at a time: the server serves on a single database connection,
   // so overlapping searches only queue up behind each other and pile the
   // times on top of each other
   if (SEARCH_BUSY) { toast("Search is still running — one at a time"); return; }
-  const dsl = currentDsl();
   SEARCH_BUSY = true;
+  const btn = $("btn-search");
+  if (btn) { btn.disabled = true; btn.textContent = "Searching…"; }
   try {
     const qs = new URLSearchParams(Object.fromEntries(Object.entries(dsl).filter(([, v]) => v != null && v !== "")));
     qs.set("limit", "100");
@@ -305,12 +313,13 @@ async function doSearch() {
       clog("local search failed: " + e.message, "err");
       throw e;
     }
-    const what = dsl.entity ? `entity "${dsl.entity}"` : dsl.q ? `"${dsl.q}"` : "(filters only)";
+    const what = label || (dsl.entity ? `entity "${dsl.entity}"` : dsl.q ? `"${dsl.q}"` : "(filters only)");
     const srcNote = SEL_SOURCES.size && SEL_SOURCES.size < SOURCES.length ? ` · ${SEL_SOURCES.size} source(s)` : "";
     clog(`local search: ${what}${srcNote} — ${res.totals ? res.totals.records.toLocaleString() : res.rows.length} record(s) in ${Math.round(performance.now() - t0)} ms`, "ok");
   cur = { dsl, ...res };
+  const orderLabel = { date_desc: "newest first", date_asc: "oldest first", amount_desc: "largest amount first", amount_asc: "smallest amount first" }[dsl.order || "date_desc"];
   $("totals").innerHTML = res.totals
-    ? `<b>${res.totals.records.toLocaleString()}</b> record${res.totals.records === 1 ? "" : "s"} (local) · amount <b>$${fmtMoney(res.totals.amount)}</b> · showing ${res.rows.length} (newest first)`
+    ? `<b>${res.totals.records.toLocaleString()}</b> record${res.totals.records === 1 ? "" : "s"} (local) · amount <b>$${fmtMoney(res.totals.amount)}</b> · showing ${res.rows.length} (${orderLabel})`
     : (res.rows.length ? `<b>${res.rows.length}</b> records` : "No matches — try the <b>other</b> field (keyword finds mentions, entity finds involved people/orgs), broaden the dates, or check the Sources tab for what's actually in your local data.");
   renderRows(res.rows);
 
@@ -343,15 +352,17 @@ async function doSearch() {
       cur.rows = merged;
       $("totals").innerHTML += ` · <b>${extra.length}</b> from the live portal`;
     }
-  } else if (!$("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
-    $("totals").innerHTML += ` · ${liveTargets.length} live source(s) not searched — tick <b>auto-live</b> to query the official portal`;
-  }
+    } else if (!$("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
+      $("totals").innerHTML += ` · ${liveTargets.length} live source(s) not searched — tick <b>auto-live</b> to query the official portal`;
+    }
+    LAST_DSL = sig;
   } finally {
     SEARCH_BUSY = false;
+    if (btn) { btn.disabled = false; btn.textContent = "Search"; }
   }
 }
 
-$("btn-search").addEventListener("click", () => doSearch().catch((e) => toast("Search failed: " + e.message)));
+$("btn-search").addEventListener("click", () => doSearch(true).catch((e) => toast("Search failed: " + e.message)));
 
 function entCell(ents) {
   if (!ents) return "";
@@ -418,9 +429,11 @@ function bindEntLinks(root) {
     });
   });
 }
-["f-q", "f-entity", "f-from", "f-to", "f-min", "f-max", "f-group"].forEach((id) => $(id).addEventListener("change", doSearch));
-$("f-q").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
-$("f-entity").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
+// every filter change re-runs the search (deduped — same search never runs twice)
+["f-q", "f-entity", "f-from", "f-to", "f-min", "f-max", "f-group", "f-order", "f-party", "f-ref", "f-speaker"]
+  .forEach((id) => $(id).addEventListener("change", () => doSearch(false)));
+["f-q", "f-entity", "f-ref", "f-speaker"].forEach((id) =>
+  $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(true); }));
 
 $("btn-csv").addEventListener("click", () => {
   const dsl = currentDsl();
@@ -1271,5 +1284,5 @@ async function dmPollProgress() {
   } catch {}
   await loadSources().catch(() => {});
   await loadGroups().catch(() => {});
-  await doSearch().catch(() => {});
+  await doSearch(false, "the newest records").catch(() => {});
 })();

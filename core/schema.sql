@@ -134,4 +134,5 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_entity_norms ON entity_norms(entity_norm);
 CREATE INDEX IF NOT EXISTS idx_records_date ON records(record_date);
 CREATE INDEX IF NOT EXISTS idx_records_source ON records(source_id);
 CREATE INDEX IF NOT EXISTS idx_em_norm ON entity_mentions(entity_norm);
+CREATE INDEX IF NOT EXISTS idx_em_record ON entity_mentions(record_id);
 CREATE INDEX IF NOT EXISTS idx_purge_marks_at ON purge_marks(marked_at);
