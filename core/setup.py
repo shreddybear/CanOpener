@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -17,6 +18,46 @@ def _get(url: str, timeout: int = 60) -> bytes:
         return r.read()
 
 
+def _get_to_file(url: str, path: pathlib.Path, timeout: int, expect_zip: bool = False) -> int:
+    """Stream url straight to disk — the full body never sits in RAM.
+
+    The download lands in a .part sibling and is renamed into place only
+    once it is complete, so a crashed or truncated download can never leave
+    a partial file at the final name (which the cache check would trust).
+    A stale .part from an earlier crash is simply overwritten. Returns the
+    byte count written.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (CanOpener setup)"})
+    n = 0
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
+            # A host that drops the connection mid-body does not raise —
+            # urllib just stops yielding. The declared length is the only
+            # way to notice a silent truncation.
+            declared = r.headers.get("Content-Length")
+            declared = int(declared) if declared else None
+            head = r.read(4)
+            if expect_zip and head not in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
+                raise RuntimeError(f"not a zip (head {head!r} — likely a bot-wall page)")
+            f.write(head)
+            n += len(head)
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                n += len(chunk)
+            if declared is not None and n < declared:
+                raise ConnectionError(f"truncated download: {n:,} of {declared:,} bytes")
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    os.replace(part, path)
+    return n
+
+
 def _wayback(url: str) -> str | None:
     try:
         d = json.loads(_get("http://archive.org/wayback/available?url=" + urllib.parse.quote(url, safe=""), timeout=30))
@@ -27,8 +68,12 @@ def _wayback(url: str) -> str | None:
 
 
 def _save(data: bytes, path: pathlib.Path) -> None:
+    # .part + rename: a crash mid-write never leaves a partial file at the
+    # final name, which the cache check would otherwise trust.
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(data)
+    os.replace(part, path)
 
 
 def _ckan_resource(dataset_id: str, prefer_name: str) -> str | None:
@@ -264,12 +309,6 @@ def _cached(file: pathlib.Path, min_bytes: int, what: str, print=print) -> bool:
     return False
 
 
-def _is_zip(data: bytes) -> bool:
-    # Walled hosts return an HTML challenge page with HTTP 200 — catch it
-    # before it gets saved as a .zip.
-    return data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
-
-
 def fetch_grants(dest: pathlib.Path, print=print) -> pathlib.Path:
     dest.mkdir(parents=True, exist_ok=True)
     if _cached(dest / "grants.csv", 500_000_000, "grants", print):
@@ -279,7 +318,7 @@ def fetch_grants(dest: pathlib.Path, print=print) -> pathlib.Path:
     if not url:
         raise RuntimeError("grants resource not found on CKAN")
     print(f"  grants: downloading {url} (~2.5 GB, a while)")
-    _save(_get(url, timeout=3600), dest / "grants.csv")
+    _get_to_file(url, dest / "grants.csv", timeout=3600)
     return dest
 
 
@@ -291,7 +330,7 @@ def fetch_travel(dest: pathlib.Path, print=print) -> pathlib.Path:
     if not url:
         raise RuntimeError("travel resource not found on CKAN")
     print(f"  travel: downloading {url}")
-    _save(_get(url, timeout=1800), dest / "travelq.csv")
+    _get_to_file(url, dest / "travelq.csv", timeout=1800)
     return dest
 
 
@@ -309,7 +348,7 @@ def fetch_contracts(dest: pathlib.Path, print=print) -> pathlib.Path:
             continue
         url = f"https://canadabuys.canada.ca/opendata/pub/{remote_name}"
         print(f"  contracts: downloading {remote_name}")
-        _save(_get(url, timeout=3600), dest / out_name)
+        _get_to_file(url, dest / out_name, timeout=3600)
     return dest
 
 
@@ -322,7 +361,7 @@ def fetch_contracts_pd(dest: pathlib.Path, print=print) -> pathlib.Path:
     if not url:
         raise RuntimeError("proactive-disclosure contracts resource not found on CKAN")
     print(f"  contracts_pd: downloading {url}")
-    _save(_get(url, timeout=3600), dest / "contracts.csv")
+    _get_to_file(url, dest / "contracts.csv", timeout=3600)
     return dest
 
 
@@ -481,7 +520,7 @@ def fetch_ati(dest: pathlib.Path, print=print) -> pathlib.Path:
     if not url:
         raise RuntimeError("ATIP completed-summaries resource not found on CKAN")
     print(f"  ati: downloading {url}")
-    _save(_get(url, timeout=1800), dest / "ati-all.csv")
+    _get_to_file(url, dest / "ati-all.csv", timeout=1800)
     return dest
 
 
@@ -492,10 +531,7 @@ def fetch_elections(dest: pathlib.Path, print=print) -> pathlib.Path:
         return dest
     url = "https://www.elections.ca/Results/FinancialDisclosures/ElectionAudits/OddfIn/od_cntrbtn_audt_e.zip"
     print(f"  elections: downloading {url}")
-    data = _get(url, timeout=1800)
-    if not _is_zip(data):
-        raise RuntimeError(f"elections: not a zip ({len(data)} bytes — host returned a non-zip page)")
-    _save(data, dest / "od_cntrbtn_audt_e.zip")
+    _get_to_file(url, dest / "od_cntrbtn_audt_e.zip", timeout=1800, expect_zip=True)
     import zipfile
 
     with zipfile.ZipFile(dest / "od_cntrbtn_audt_e.zip") as z:
@@ -537,15 +573,12 @@ def fetch_lobbying(dest: pathlib.Path, print=print) -> pathlib.Path:
     last_err = None
     for u in urls:
         try:
-            data = _get(u, timeout=3600)
-            if _is_zip(data):
-                _save(data, dest / "mcr.zip")
-                import zipfile
+            _get_to_file(u, dest / "mcr.zip", timeout=3600, expect_zip=True)
+            import zipfile
 
-                with zipfile.ZipFile(dest / "mcr.zip") as z:
-                    z.extractall(dest)
-                return dest
-            last_err = RuntimeError(f"not a zip ({len(data)} bytes — likely a bot-wall page)")
+            with zipfile.ZipFile(dest / "mcr.zip") as z:
+                z.extractall(dest)
+            return dest
         except Exception as e:
             last_err = e
     raise last_err
@@ -564,15 +597,12 @@ def fetch_lobbying_reg(dest: pathlib.Path, print=print) -> pathlib.Path:
     last_err = None
     for u in urls:
         try:
-            data = _get(u, timeout=1800)
-            if _is_zip(data):
-                _save(data, dest / "registrations.zip")
-                import zipfile
+            _get_to_file(u, dest / "registrations.zip", timeout=1800, expect_zip=True)
+            import zipfile
 
-                with zipfile.ZipFile(dest / "registrations.zip") as z:
-                    z.extractall(dest)
-                return dest
-            last_err = RuntimeError(f"not a zip ({len(data)} bytes — likely a bot-wall page)")
+            with zipfile.ZipFile(dest / "registrations.zip") as z:
+                z.extractall(dest)
+            return dest
         except Exception as e:
             last_err = e
     raise last_err
@@ -608,12 +638,12 @@ def fetch_elections_results(dest: pathlib.Path, print=print) -> pathlib.Path:
                 print(f"  elections_results {fname}: resource not found — skipped")
                 continue
             print(f"  elections_results: {fname}")
-            _save(_get(url, timeout=600), dest / fname)
+            _get_to_file(url, dest / fname, timeout=600)
     base42 = "https://www.elections.ca/res/rep/off/ovr2015app/41/data_donnees/"
     if not _cached(dest / "results-42th.csv", 1000, "elections_results results-42th", print):
-        _save(_get(base42 + "table_tableau11.csv", timeout=600), dest / "results-42th.csv")
+        _get_to_file(base42 + "table_tableau11.csv", dest / "results-42th.csv", timeout=600)
     if not _cached(dest / "candidates-42th.csv", 1000, "elections_results candidates-42th", print):
-        _save(_get(base42 + "table_tableau12.csv", timeout=600), dest / "candidates-42th.csv")
+        _get_to_file(base42 + "table_tableau12.csv", dest / "candidates-42th.csv", timeout=600)
     print("  elections_results: done (42th from elections.ca)")
     return dest
 
@@ -622,11 +652,11 @@ def fetch_spend(dest: pathlib.Path, print=print) -> pathlib.Path:
     dest.mkdir(parents=True, exist_ok=True)
     if not _cached(dest / "ad.csv", 1000, "spend ad", print):
         print("  spend: advertising by institution (live tpsgc host)")
-        _save(_get("https://donnees-data.tpsgc-pwgsc.gc.ca/bi1/depenseorganisation-expenditureinstitution/depenseorganisation-expenditureinstitution.csv", timeout=600), dest / "ad.csv")
+        _get_to_file("https://donnees-data.tpsgc-pwgsc.gc.ca/bi1/depenseorganisation-expenditureinstitution/depenseorganisation-expenditureinstitution.csv", dest / "ad.csv", timeout=600)
     if not (dest / "depenses-tous-spend-all.csv").exists() and \
             not _cached(dest / "spend-all.zip", 1_000_000, "spend spend-all", print):
         print("  spend: all government spending FY2010-2014 (~8 MB zip)")
-        _save(_get("https://donnees-data.tpsgc-pwgsc.gc.ca/ba2/depense-spend/depenses-tous-spend-all.zip", timeout=1800), dest / "spend-all.zip")
+        _get_to_file("https://donnees-data.tpsgc-pwgsc.gc.ca/ba2/depense-spend/depenses-tous-spend-all.zip", dest / "spend-all.zip", timeout=1800, expect_zip=True)
     return dest
 
 
@@ -775,7 +805,7 @@ def fetch_intl_assistance(dest: pathlib.Path, print=print) -> pathlib.Path:
     base = "https://www.international.gc.ca/department-ministere/assets/office_docs"
     for name, out in (("sources.csv", "sources.csv"), ("recipient.csv", "recipient.csv")):
         if not (dest / out).exists():
-            _save(_get(base + "/" + name, timeout=120), dest / out)
+            _get_to_file(base + "/" + name, dest / out, timeout=120)
     got = 0
     for year, fname in ODA_STACKED:
         out = dest / f"stacked-{year}.csv"
