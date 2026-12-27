@@ -110,7 +110,7 @@ class HansardConnector(ConnectorBase):
             volume = meta.get("Volume", "")
             sm2 = re.match(r"^(\d{3})_", f.name)
             sess = self._session_code(parliament, session) or (sm2.group(1) if sm2 else "")
-            source_url = f"https://www.ourcommons.ca/Content/House/{sess}/{sitting}/HAN{sitting}-E.XML"
+            source_url = f"https://www.ourcommons.ca/Content/House/{sess}/Debates/{sitting}/HAN{sitting}-E.XML"
 
             subjects = {}
             for sob in root.iter("SubjectOfBusiness"):
