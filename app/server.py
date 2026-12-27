@@ -361,6 +361,27 @@ def create_app(db_path: str) -> Flask:
             r["updatable"] = r["source_id"] in updates_mod.UPDATABLE
         return jsonify({"sources": rows, "queued": QUEUED_SOURCES})
 
+    def wait_entity_norms(con, timeout: float = 60.0, poll: float = 2.0) -> bool:
+        """Bounded wait for the background entity_norms build — done WITHOUT
+        holding _LOCK, so the app never freezes. Returns True when the small
+        table has landed (fast entity searches from here on), False when the
+        search should fall back to the mention table immediately (no data,
+        or the build did not land in time — slower, but correct)."""
+        import time
+
+        deadline = time.monotonic() + timeout
+        while True:
+            with _LOCK:
+                ready = search.entity_norms_ready(con)
+                present = ready or search._entity_mentions_present(con)
+            if ready:
+                return True
+            if not present:
+                return False  # nothing to wait for
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll)  # the lock is not held here
+
     def run_search_with_expansion(dsl: dict, limit: int) -> dict:
         con = get_db(db_path)
         ent = dsl.get("entity")
@@ -368,6 +389,10 @@ def create_app(db_path: str) -> Flask:
             related = resolve_entity(con, ent)
             if len(related) > 1:
                 dsl["entity"] = ",".join(related)
+        if dsl.get("entity"):
+            # during the start-up window the norms table may still be
+            # building; wait for it OUTSIDE the lock so the app stays live
+            wait_entity_norms(con)
         with _LOCK:
             return search.run_search(con, dsl, limit=limit)
 

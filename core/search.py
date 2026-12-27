@@ -13,25 +13,21 @@ def _norm(term: str) -> str:
     return " ".join(term.strip().upper().split())
 
 
-def _entity_norms_wait(con: duckdb.DuckDBPyConnection, timeout: float = 90.0, poll: float = 2.0) -> int:
-    """Row count of entity_norms, waiting briefly for the server's background
-    build to land. Without this, an entity search in the first moments after
-    start would fall back to a full levenshtein scan of every mention row —
-    the single slowest query in the app. If the build does not land within
-    `timeout` the caller falls back (correct, just slower)."""
-    import time
+def entity_norms_ready(con: duckdb.DuckDBPyConnection) -> bool:
+    """Has the small distinct-norms table been built? One light COUNT —
+    this must never block: any waiting for the background build happens
+    OUTSIDE the connection lock, in the caller."""
+    try:
+        return bool(con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0])
+    except duckdb.Error:
+        return False
 
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            n = con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
-        except duckdb.Error:
-            n = 0  # table does not exist yet (warm-up not run on this DB)
-        if n:
-            return n
-        if time.monotonic() >= deadline:
-            return 0
-        time.sleep(poll)
+
+def _entity_mentions_present(con: duckdb.DuckDBPyConnection) -> bool:
+    try:
+        return bool(con.execute("SELECT COUNT(*) FROM entity_mentions").fetchone()[0])
+    except duckdb.Error:
+        return False
 
 
 def entity_candidates(
@@ -56,8 +52,10 @@ def entity_candidates(
     if not conds:
         return []
     table = "entity_norms"
-    if not _entity_norms_wait(con):
-        table = "entity_mentions"  # build did not land in time: slower, but exact
+    if not entity_norms_ready(con):
+        if not _entity_mentions_present(con):
+            return []  # no data at all: no hits, no waiting
+        table = "entity_mentions"  # build not landed: slower, but exact
     rows = con.execute(
         "SELECT DISTINCT entity_norm FROM " + table + " WHERE " + " OR ".join(conds),
         params,
