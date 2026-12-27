@@ -401,7 +401,8 @@ def create_app(db_path: str) -> Flask:
         )
         r["purged"] = bool(_one(con, "SELECT COUNT(*) AS n FROM purge_marks WHERE record_id = ?", [rid])["n"])
         # keep flag lives in record_keeps (survives re-ingest), not on the row
-        r["keep_flag"] = retention.has_keep_flag(con, rid)
+        with _LOCK:
+            r["keep_flag"] = retention.has_keep_flag(con, rid)
         # plain-language narrative, built only from this record's own facts
         # and verbatim text. Provider is pluggable (?provider=name) — an
         # LLM-assisted one would register itself and be selectable here.
@@ -424,11 +425,13 @@ def create_app(db_path: str) -> Flask:
             cards = live_mod.live_search(section, q)
         except Exception as e:
             return jsonify({"error": f"live fetch failed: {e}"}), 502
-        retention.seed_live_retention_policy(con)
+        with _LOCK:
+            retention.seed_live_retention_policy(con)
         rows_out = []
         inserted = 0
         new_norms: set = set()
-        started = con.execute("SELECT now()").fetchone()[0]
+        with _LOCK:
+            started = con.execute("SELECT now()").fetchone()[0]
         with _LOCK:
             for c in cards:
                 rid = "live-" + section + "-" + hashlib.sha256(
@@ -478,10 +481,12 @@ def create_app(db_path: str) -> Flask:
                     }
                 )
         if inserted:
-            dbmod.add_entity_norms(con, sorted(new_norms))
-        con.execute(
-            "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = 'ati') WHERE source_id = 'ati'"
-        )
+            with _LOCK:
+                dbmod.add_entity_norms(con, sorted(new_norms))
+        with _LOCK:
+            con.execute(
+                "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = 'ati') WHERE source_id = 'ati'"
+            )
         watch_res = None
         with _LOCK:
             try:
@@ -741,7 +746,8 @@ def create_app(db_path: str) -> Flask:
     def create_group(name: str, dsl: dict, is_preset: bool) -> dict:
         con = get_db(db_path)
         gid = retention.new_id("grp")
-        res = search.run_search(con, dsl, limit=200000)
+        with _LOCK:
+            res = search.run_search(con, dsl, limit=200000)
         with _LOCK:
             con.execute(
                 "INSERT INTO groups (group_id, name, definition, is_preset) VALUES (?,?,?,?)",
@@ -921,7 +927,8 @@ def create_app(db_path: str) -> Flask:
     @app.route("/api/watch", methods=["GET"])
     def api_watch():
         con = get_db(db_path)
-        return jsonify({"watches": watch_mod.list_watches(con), "hits": watch_mod.recent_hits(con, 100)})
+        with _LOCK:
+            return jsonify({"watches": watch_mod.list_watches(con), "hits": watch_mod.recent_hits(con, 100)})
 
     @app.route("/api/watch", methods=["POST"])
     def api_watch_add():
@@ -963,14 +970,15 @@ def create_app(db_path: str) -> Flask:
         lim = min(int(request.args.get("limit", 40) or 40), 200)
         con = get_db(db_path)
         try:
-            return jsonify(
-                {
-                    "lobbyist_donor_xref": analysis.lobbyist_donor_xref(con, lim),
-                    "duplicate_donors": analysis.duplicate_donors(con, lim),
-                    "name_variant_donors": analysis.name_variant_donors(con, lim),
-                    "anomalies": analysis.anomalies(con, lim),
-                }
-            )
+            with _LOCK:
+                return jsonify(
+                    {
+                        "lobbyist_donor_xref": analysis.lobbyist_donor_xref(con, lim),
+                        "duplicate_donors": analysis.duplicate_donors(con, lim),
+                        "name_variant_donors": analysis.name_variant_donors(con, lim),
+                        "anomalies": analysis.anomalies(con, lim),
+                    }
+                )
         except Exception as e:
             return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
 
