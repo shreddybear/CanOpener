@@ -546,6 +546,7 @@ async function openRecord(id) {
       ${r.purged ? '<span class="badge" style="color:var(--bad)">marked for deletion</span>' : ""}
       ${r.keep_flag ? '<span class="badge" style="color:var(--ok)">kept</span>' : ""}</div>
     <h2 style="margin:10px 0 4px;font-size:16px">${esc(r.title)}</h2>
+    ${r.narrative?.lead ? `<p style="margin:2px 0 8px;font-size:13px;line-height:1.45;color:var(--ink2)">${esc(r.narrative.lead)}</p>` : ""}
     <div class="kv">
       <span class="k">Date</span><span class="v mono">${fmtDate(r.record_date) || "—"}</span>
       ${r.amount != null ? `<span class="k">Amount</span><span class="v mono">$${fmtMoney(r.amount)} ${esc(r.currency || "")}</span>` : ""}

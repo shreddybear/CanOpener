@@ -14,6 +14,7 @@ from core import db as dbmod
 from core import live as live_mod
 from core import retention
 from core import analysis
+from core import narrative as narr_mod
 from core import search
 from core import setup as setup_mod
 from core import pieces as pieces_mod
@@ -381,6 +382,11 @@ def create_app(db_path: str) -> Flask:
             [rid],
         )
         r["purged"] = bool(_one(con, "SELECT COUNT(*) AS n FROM purge_marks WHERE record_id = ?", [rid])["n"])
+        # plain-language narrative, built only from this record's own facts
+        # and verbatim text. Provider is pluggable (?provider=name) — an
+        # LLM-assisted one would register itself and be selectable here.
+        provider = (request.args.get("provider") or "").strip()
+        r["narrative"] = narr_mod.narrative(r, r["mentions"], provider or None).as_dict()
         return jsonify(r)
 
     @app.route("/api/live/<section>", methods=["POST"])

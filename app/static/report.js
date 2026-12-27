@@ -204,7 +204,9 @@
     const stats = [["RECORDED", dateLine(r.record_date)]];
     if (r.amount != null) stats.push(["AMOUNT", money(r.amount)]);
     stats.push(["SOURCE", r.source_id]);
-    const items = Object.entries(e)
+    // when a narrative is attached, its PUBLISHED DETAILS section carries the
+    // raw fields — the generic dump would duplicate them
+    const items = r.narrative ? [] : Object.entries(e)
       .filter(([k, v]) => k !== "content" && v != null && v !== "")
       .map(([k, v]) => [k.replace(/_/g, " ").toUpperCase(), Array.isArray(v) ? v.join(", ") : v]);
     const ents = (r.mentions || []).map((m) => `${m.entity_raw}  [${m.role || m.entity_type}]`);
@@ -220,7 +222,7 @@
         ...(ents.length ? [{ label: "ENTITIES", tags: ["who"], items: ents.map((v) => ({ k: null, v })) }] : []),
       ],
     };
-    if (typeof e.content === "string" && e.content.length > 300) {
+    if (typeof e.content === "string" && e.content.length > 300 && !r.narrative) {
       L.fulltext = { label: "FULL TEXT", text: e.content };
     }
     return L;
@@ -234,6 +236,21 @@
       contracts: layoutContracts,
     }[r.source_id];
     const L = (f || layoutGeneric)(r);
+    if (r.narrative) {
+      const n = r.narrative;
+      L.narrative = n;
+      if (n.details && n.details.length) {
+        L.sections.push({
+          label: "PUBLISHED DETAILS", tags: ["evidence"],
+          items: n.details.map((d) => ({ k: d[0], v: d[1] })),
+        });
+      }
+      // the narrative block owns the verbatim paragraphs — drop raw copies
+      const owned = new Set((n.sections || []).map((s) => String(s[1]).trim()));
+      L.sections = L.sections
+        .map((s) => ({ ...s, items: s.items.filter((it) => !owned.has(String(it.v || "").trim())) }))
+        .filter((s) => s.items.length);
+    }
     L.rec = r;
     L.sections = (L.sections || []).map((s) => ({
       label: s.label,
@@ -364,6 +381,53 @@
     return 34 + n * 17 + 12;
   }
 
+  const NARR_LINES = 14; // per-section line budget on the canvas
+
+  // one pass, cached on the layout — heights and drawing must mirror exactly
+  function narrBlocks(L) {
+    if (L.narrCache) return L.narrCache;
+    const n = L.narrative;
+    if (!n) return null;
+    const ctx = measure();
+    const w0 = W - M * 2 - 26;
+    const b = { lead: [], factRows: [], secs: [], trunc: false };
+    ctx.font = `500 14px ${FONT}`;
+    b.lead = wrap(ctx, n.lead || "", w0, 5);
+    ctx.font = `600 10.5px ${FONT}`;
+    let row = [], used = 0;
+    for (const [k, v] of (n.facts || []).slice(0, 6)) {
+      const tw = ctx.measureText(String(k) + " ").width + ctx.measureText(String(v)).width + 28;
+      if (used + tw > w0 && row.length) { b.factRows.push(row); row = []; used = 0; }
+      row.push([k, v]); used += tw;
+    }
+    if (row.length) b.factRows.push(row);
+    ctx.font = `400 11.5px ${FONT}`;
+    for (const [heading, text] of (n.sections || [])) {
+      const paras = String(text).split(/\n{2,}/).map((p) => p.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean);
+      const lines = [];
+      for (const p of paras) {
+        const pl = wrap(ctx, p, w0, 999);
+        if (lines.length + pl.length > NARR_LINES) { b.trunc = true; break; }
+        lines.push(...pl);
+      }
+      if (lines.length > NARR_LINES) { b.trunc = true; lines.length = NARR_LINES; }
+      if (lines.length) b.secs.push({ heading, lines });
+    }
+    L.narrCache = b;
+    return b;
+  }
+
+  function narrH(L) {
+    const b = narrBlocks(L);
+    if (!b) return 0;
+    let h = 36; // tick + label
+    h += b.lead.length * 19 + 8;
+    h += b.factRows.length * 24;
+    for (const s of b.secs) h += 18 + s.lines.length * 17;
+    if (b.trunc) h += 22;
+    return h + 8;
+  }
+
   function provH(L, mode) {
     const rows = provRows(L.rec);
     const lineH = mode === "evidence" ? 20 : 19;
@@ -374,6 +438,7 @@
     const colW = (W - M * 2 - 20) / 2;
     const evFirst = mode === "evidence";
     let h = M + headerH(L) + 18 + STRIP_H;
+    if (L.narrative) h += 22 + narrH(L);
     if (evFirst) h += 22 + provH(L, mode) + 22;
     h += 22 + packColumns(orderedSections(L, mode), mode, colW);
     if (L.fulltext) h += 22 + fulltextH(L);
@@ -535,6 +600,53 @@
     return top + fulltextH(L);
   }
 
+  function drawNarrative(ctx, L, top) {
+    const b = narrBlocks(L);
+    if (!b) return top;
+    const w0 = W - M * 2;
+    ctx.fillStyle = RED;
+    ctx.fillRect(M, top + 1, 4, 15);
+    ctx.fillStyle = INK;
+    ctx.font = `700 12px ${FONT}`;
+    drawSpaced(ctx, "IN PLAIN WORDS", M + 11, top + 12, 1);
+    let y = top + 36;
+    ctx.font = `500 14px ${FONT}`;
+    ctx.fillStyle = INK;
+    b.lead.forEach((t) => { ctx.fillText(t, M + 12, y); y += 19; });
+    y += 8;
+    for (const row of b.factRows) {
+      let fx = M + 12;
+      for (const [k, v] of row) {
+        const kw = ctx.measureText(String(k) + " ").width;
+        ctx.fillStyle = DIMT;
+        ctx.font = `600 10.5px ${FONT}`;
+        drawSpaced(ctx, String(k), fx, y, 0.5);
+        ctx.fillStyle = INK2;
+        ctx.font = `500 11.5px ${FONT}`;
+        ctx.fillText(String(v), fx + kw, y);
+        fx += kw + ctx.measureText(String(v)).width + 28;
+      }
+      y += 24;
+    }
+    for (const s of b.secs) {
+      y += 18;
+      ctx.fillStyle = DIMT;
+      ctx.font = `700 11px ${FONT}`;
+      drawSpaced(ctx, s.heading, M + 12, y, 1);
+      y += 17;
+      ctx.fillStyle = INK2;
+      ctx.font = `400 11.5px ${FONT}`;
+      s.lines.forEach((t) => { ctx.fillText(t, M + 12, y); y += 17; });
+    }
+    if (b.trunc) {
+      ctx.fillStyle = DIMT;
+      ctx.font = `400 10.5px ${FONT}`;
+      ctx.fillText("… continues — the full text is in Copy as text and in the local record", M + 12, y + 12);
+      y += 22;
+    }
+    return top + narrH(L);
+  }
+
   function drawProv(ctx, L, top, w, mode) {
     const x = M;
     const h = provH(L, mode);
@@ -631,6 +743,7 @@
     y += headerH(L) + 18;
     drawStrip(ctx, L, y, mode);
     y += STRIP_H + 22;
+    if (L.narrative) y = drawNarrative(ctx, L, y) + 22;
     if (mode === "evidence") y = drawProv(ctx, L, y, w0, mode) + 22;
     y = drawBody(ctx, L, y, mode) + 22;
     if (L.fulltext) y = drawFulltext(ctx, L, y) + 22;
@@ -711,6 +824,18 @@
     lines.push(`${L.dateLine}   REF ${L.ref || "—"}`);
     lines.push("");
     L.stats.forEach((s) => lines.push(`${s[0]}: ${s[1]}`));
+    if (L.narrative) {
+      const n = L.narrative;
+      lines.push("");
+      lines.push("IN PLAIN WORDS");
+      if (n.lead) lines.push(n.lead);
+      (n.facts || []).forEach(([k, v]) => lines.push(`${k}: ${v}`));
+      for (const [h, t] of (n.sections || [])) {
+        lines.push("");
+        lines.push(h);
+        lines.push(t);
+      }
+    }
     for (const sec of L.sections) {
       lines.push("");
       lines.push(sec.label);
@@ -719,7 +844,7 @@
     if (L.fulltext) {
       lines.push("");
       lines.push(L.fulltext.label);
-      lines.push(L.fulltext.text.slice(0, 4000) + (L.fulltext.text.length > 4000 ? "…" : ""));
+      lines.push(L.fulltext.text); // the whole text — no truncation
     }
     lines.push("");
     lines.push("OFFICIAL PROVENANCE — LOCAL VERIFICATION");
