@@ -1,7 +1,25 @@
+"""Retention policies — per-record precedence.
+
+Policies are layered, the way the UI has always promised: for each record,
+the MOST SPECIFIC armed policy that applies to it (entity > search > group >
+source > global) decides what would be removed. An armed entity policy only
+reaches records that mention that entity; an armed source policy only reaches
+that source; the global policy is the floor. There is no single "winning"
+policy for the whole database — precedence is resolved record by record, in
+SQL, so a preview counts exactly what a mark would touch.
+
+Rules (each evaluated against the record's own dates — no outside input):
+  keep_all            nothing
+  years_from_record   record_date older than N years
+  days_from_capture   capture_date older than N days
+  one_shot            on-demand/user-supplied fetches, captured N days ago
+                      (default 30) — the live-cache rule
+
+Records flagged keep are never touched, and already-marked records are not
+marked twice. Nothing here deletes: mark, then purge after the grace period.
+"""
 from __future__ import annotations
 
-import hashlib
-import json
 import uuid
 from datetime import datetime, timezone
 
@@ -9,23 +27,80 @@ import duckdb
 
 SCOPE_RANK = {"entity": 5, "search": 4, "group": 3, "source": 2, "global": 1}
 DEFAULT_GRACE_SECONDS = 24 * 3600
+RULES = ("keep_all", "years_from_record", "days_from_capture", "one_shot")
+
+# A record is "affected" when the rule of its most specific armed policy
+# says to drop it. `winner` resolves precedence per record; the rule is
+# evaluated against that record's own columns.
+_WINNER = """
+WITH pol AS (
+    SELECT policy_id, scope, scope_ref, rule, value,
+           CASE scope
+               WHEN 'entity' THEN 5 WHEN 'search' THEN 4 WHEN 'group' THEN 3
+               WHEN 'source' THEN 2 ELSE 1
+           END AS rank
+    FROM policies WHERE armed = TRUE
+),
+winner AS (
+    SELECT record_id, policy_id, rule, value
+    FROM (
+        SELECT r.record_id, p.policy_id, p.rule, p.value,
+               ROW_NUMBER() OVER (
+                   PARTITION BY r.record_id
+                   ORDER BY p.rank DESC, p.policy_id
+               ) AS rn
+        FROM records r
+        JOIN pol p
+          ON p.scope = 'global'
+          OR (p.scope = 'source' AND r.source_id = p.scope_ref)
+          OR (p.scope IN ('search', 'group')
+              AND EXISTS (SELECT 1 FROM group_members m
+                          WHERE m.group_id = p.scope_ref AND m.record_id = r.record_id))
+          OR (p.scope = 'entity'
+              AND EXISTS (SELECT 1 FROM entity_mentions m
+                          WHERE m.entity_norm = p.scope_ref AND m.record_id = r.record_id))
+    )
+    WHERE rn = 1
+)
+"""
+
+# interval math from a column value: n * INTERVAL '1 year' (DuckDB 2.x).
+# Dates come from the record's own row (r); rule/value from its winning policy (w).
+_RULE_EVAL = """
+    CASE w.rule
+        WHEN 'keep_all' THEN FALSE
+        WHEN 'years_from_record'
+            THEN r.record_date IS NOT NULL
+                 AND r.record_date < CURRENT_DATE - (w.value * INTERVAL '1 year')
+        WHEN 'days_from_capture'
+            THEN r.capture_date < now() - (w.value * INTERVAL '1 day')
+        WHEN 'one_shot'
+            THEN r.fetch_method IN ('on_demand', 'user_supplied')
+                 AND r.capture_date < now() - (COALESCE(w.value, 30) * INTERVAL '1 day')
+    END
+"""
+
+_GUARD = "r.keep_flag = FALSE AND r.record_id NOT IN (SELECT record_id FROM purge_marks)"
+
+
+def _affected_query(select: str, group_by: str = "") -> str:
+    return f"""
+{_WINNER}
+SELECT {select}
+FROM winner w
+JOIN records r ON r.record_id = w.record_id
+WHERE ({_RULE_EVAL})
+  AND {_GUARD}{(" GROUP BY " + group_by) if group_by else ""}
+"""
 
 
 def new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
 
-def rule_predicate(rule: str, value: int | None) -> str:
-    if rule == "keep_all":
-        return "1=0"
-    if rule == "years_from_record":
-        return f"record_date IS NOT NULL AND record_date < (CURRENT_DATE - INTERVAL '{int(value)} years')"
-    if rule == "days_from_capture":
-        return f"capture_date < (now() - INTERVAL '{int(value)} days')"
-    if rule == "one_shot":
-        days = int(value) if value is not None else 30
-        return f"(fetch_method IN ('on_demand','user_supplied') AND capture_date < (now() - INTERVAL '{days} days'))"
-    raise ValueError(f"unknown rule: {rule}")
+def norm_name(name: str) -> str:
+    """Normalize an entity name the same way entity search does."""
+    return " ".join(str(name or "").strip().upper().split())
 
 
 def add_policy(
@@ -36,6 +111,16 @@ def add_policy(
     scope_ref: str | None = None,
     armed: bool = True,
 ) -> str:
+    if scope not in SCOPE_RANK:
+        raise ValueError(f"bad scope: {scope}")
+    if rule not in RULES:
+        raise ValueError(f"bad rule: {rule}")
+    if scope != "global" and not (scope_ref or "").strip():
+        raise ValueError(f"{scope} policies need a scope_ref")
+    if rule in ("years_from_record", "days_from_capture") and value is None:
+        raise ValueError(f"{rule} needs a value")
+    if scope == "entity":
+        scope_ref = norm_name(scope_ref)
     pid = new_id("p")
     con.execute(
         "INSERT INTO policies (policy_id, scope, scope_ref, rule, value, armed) VALUES (?,?,?,?,?,?)",
@@ -50,59 +135,95 @@ def list_policies(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     ).fetchall()
 
 
-def winning_policy(con: duckdb.DuckDBPyConnection) -> dict:
-    rows = con.execute(
-        "SELECT policy_id, scope, scope_ref, rule, value, armed FROM policies WHERE armed = TRUE"
-    ).fetchall()
-    best = None
-    best_rank = 0
-    for pid, scope, scope_ref, rule, value, armed in rows:
-        rank = SCOPE_RANK.get(scope, 0)
-        if rank > best_rank or (rank == best_rank and rule != "keep_all" and best and best["rule"] == "keep_all"):
-            best = {"policy_id": pid, "scope": scope, "scope_ref": scope_ref, "rule": rule, "value": value}
-            best_rank = rank
-    if best is None:
-        best = {"policy_id": "p-global-keep-all", "scope": "global", "scope_ref": None, "rule": "keep_all", "value": None}
-    return best
+def _single_global_winner(con: duckdb.DuckDBPyConnection) -> dict | None:
+    """The one policy that decides every record, when every armed policy is
+    global (the common case — no per-record join or window needed). Among
+    armed globals they rank equally, so the lowest policy_id wins, exactly
+    as the general path's tie-break does."""
+    row = con.execute(
+        "SELECT COUNT(*) FROM policies WHERE armed = TRUE AND scope <> 'global'"
+    ).fetchone()
+    if row[0]:
+        return None
+    w = con.execute(
+        "SELECT policy_id, rule, value FROM policies "
+        "WHERE armed = TRUE AND scope = 'global' ORDER BY policy_id LIMIT 1"
+    ).fetchone()
+    return {"policy_id": w[0], "rule": w[1], "value": w[2]} if w else None
 
 
-def affected_predicate(con: duckdb.DuckDBPyConnection) -> tuple[str, list]:
-    """DELETE-driving predicate for the armed policy, as (sql, params).
-
-    scope_ref comes from free text in the Policies UI and the server binds to
-    the LAN, so it is bound as a parameter — never spliced into the SQL.
-    """
-    pol = winning_policy(con)
-    base = rule_predicate(pol["rule"], pol["value"])
-    params: list = []
-    if pol["scope"] == "source" and pol["scope_ref"]:
-        base = "(source_id = ?) AND (" + base + ")"
-        params.append(pol["scope_ref"])
-    if pol["scope"] in ("search", "group") and pol["scope_ref"]:
-        base = "(record_id IN (SELECT record_id FROM group_members WHERE group_id = ?)) AND (" + base + ")"
-        params.append(pol["scope_ref"])
-    return (
-        f"({base}) AND keep_flag = FALSE AND record_id NOT IN (SELECT record_id FROM purge_marks)",
-        params,
-    )
+def _single_rule_pred(rule: str, value) -> str:
+    """The rule evaluated with a literal — no winner CTE, one plain scan."""
+    v = int(value) if value is not None else None
+    if rule == "keep_all":
+        return "1=0"
+    if rule == "years_from_record":
+        return f"record_date IS NOT NULL AND record_date < CURRENT_DATE - ({v} * INTERVAL '1 year')"
+    if rule == "days_from_capture":
+        return f"capture_date < now() - ({v} * INTERVAL '1 day')"
+    if rule == "one_shot":
+        v = v if v is not None else 30
+        return (f"fetch_method IN ('on_demand', 'user_supplied') "
+                f"AND capture_date < now() - ({v} * INTERVAL '1 day')")
+    raise ValueError(f"unknown rule: {rule}")
 
 
 def dry_run(con: duckdb.DuckDBPyConnection) -> dict:
-    pred, params = affected_predicate(con)
+    """What a mark would touch, under per-record precedence."""
+    w = _single_global_winner(con)
+    if w is None and con.execute("SELECT COUNT(*) FROM policies WHERE armed = TRUE").fetchone()[0] == 0:
+        return {"records_to_remove": 0, "amount_affected": 0.0, "per_policy": []}
+    if w is not None:
+        row = con.execute(
+            f"SELECT COUNT(*) AS n, COALESCE(SUM(r.amount), 0) AS amt FROM records r "
+            f"WHERE {_single_rule_pred(w['rule'], w['value'])} AND {_GUARD}"
+        ).fetchone()
+        per = [] if row[0] == 0 else [(w["policy_id"], int(row[0]))]
+        return {
+            "records_to_remove": int(row[0] or 0),
+            "amount_affected": float(row[1] or 0),
+            "per_policy": [{"policy_id": pid, "records": n} for pid, n in per],
+        }
     row = con.execute(
-        f"SELECT COUNT(*), COALESCE(SUM(amount),0) FROM records WHERE {pred}", params
+        _affected_query("COUNT(*) AS n, COALESCE(SUM(r.amount), 0) AS amt")
     ).fetchone()
-    return {"policy": winning_policy(con), "records_to_remove": row[0], "amount_affected": float(row[1] or 0)}
+    per = con.execute(
+        _affected_query("w.policy_id AS pid, COUNT(*) AS n", group_by="w.policy_id")
+    ).fetchall()
+    return {
+        "records_to_remove": int(row[0] or 0),
+        "amount_affected": float(row[1] or 0),
+        "per_policy": [{"policy_id": pid, "records": int(n)} for pid, n in per],
+    }
 
 
 def mark(con: duckdb.DuckDBPyConnection) -> int:
-    pred, params = affected_predicate(con)
-    pol = winning_policy(con)
+    """Mark every record its own most-specific armed policy affects."""
+    w = _single_global_winner(con)
+    if w is None and con.execute("SELECT COUNT(*) FROM policies WHERE armed = TRUE").fetchone()[0] == 0:
+        return con.execute("SELECT COUNT(*) FROM purge_marks").fetchone()[0]
+    if w is not None:
+        con.execute(
+            f"""
+            INSERT INTO purge_marks (record_id, policy_id, marked_at)
+            SELECT record_id, ?, now() FROM records r
+            WHERE {_single_rule_pred(w['rule'], w['value'])} AND {_GUARD}
+            ON CONFLICT (record_id) DO NOTHING
+            """,
+            [w["policy_id"]],
+        )
+        return con.execute("SELECT COUNT(*) FROM purge_marks").fetchone()[0]
     con.execute(
-        "INSERT INTO purge_marks (record_id, policy_id, marked_at) "
-        f"SELECT record_id, ?, now() FROM records WHERE {pred} "
-        "ON CONFLICT (record_id) DO NOTHING",
-        [pol["policy_id"]] + params,
+        f"""
+{_WINNER}
+INSERT INTO purge_marks (record_id, policy_id, marked_at)
+SELECT w.record_id, w.policy_id, now()
+FROM winner w
+JOIN records r ON r.record_id = w.record_id
+WHERE ({_RULE_EVAL})
+  AND {_GUARD}
+ON CONFLICT (record_id) DO NOTHING
+"""
     )
     return con.execute("SELECT COUNT(*) FROM purge_marks").fetchone()[0]
 
@@ -116,11 +237,17 @@ def unmark(con: duckdb.DuckDBPyConnection, policy_id: str | None = None) -> int:
 
 
 def purge(con: duckdb.DuckDBPyConnection, grace_seconds: int = DEFAULT_GRACE_SECONDS) -> int:
+    """Delete only records whose mark is older than the grace period.
+
+    S9 will rework this into one transaction with the dependent rows
+    (mentions, watch hits, group membership); today the follow-up deletes
+    clean orphans separately.
+    """
     con.execute(
         f"""
         DELETE FROM records WHERE record_id IN (
             SELECT record_id FROM purge_marks
-            WHERE marked_at < now() - INTERVAL '{grace_seconds} seconds'
+            WHERE marked_at < now() - INTERVAL '{int(grace_seconds)} seconds'
         )
         """
     )
@@ -131,7 +258,7 @@ def purge(con: duckdb.DuckDBPyConnection, grace_seconds: int = DEFAULT_GRACE_SEC
     )
     con.execute(
         f"""
-        DELETE FROM purge_marks WHERE marked_at < now() - INTERVAL '{grace_seconds} seconds'
+        DELETE FROM purge_marks WHERE marked_at < now() - INTERVAL '{int(grace_seconds)} seconds'
         """
     )
     return con.execute("SELECT COUNT(*) FROM purge_marks").fetchone()[0]

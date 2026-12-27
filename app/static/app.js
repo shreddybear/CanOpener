@@ -805,10 +805,11 @@ async function loadPolicies() {
 
 async function loadPreview() {
   const p = await api("/api/retention/preview");
+  const per = (p.per_policy || []).filter((x) => x.records > 0).map((x) =>
+    `<div style="margin:4px 0;font-size:13px"><b>${esc(policyText(x))}</b> <span class="dim">— decides for ${(x.records).toLocaleString()} record(s)</span></div>`).join("");
   $("ret-preview").innerHTML = `
-    <span class="lbl">Effective policy (most specific armed)</span>
-    <div style="margin:6px 0"><b>${esc(policyText(p.policy))}</b></div>
-    <span class="lbl">Dry run</span>
+    <span class="lbl">Dry run — per record, the most specific armed policy decides</span>
+    ${per ? `<div style="margin:6px 0">${per}</div>` : ""}
     <div class="big">${(p.records_to_remove ?? 0).toLocaleString()} records <span class="dim" style="font-size:14px">would be removed · $${fmtMoney(p.amount_affected)} affected</span></div>
     <div class="dim" style="margin-top:6px;font-size:12.5px">${(p.marks ?? 0).toLocaleString()} records currently marked (awaiting purge)</div>`;
 }

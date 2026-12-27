@@ -247,6 +247,10 @@ def create_app(db_path: str) -> Flask:
         con.execute("ALTER TABLE sources ADD COLUMN install_method VARCHAR")
     except Exception:
         pass
+    try:
+        con.execute("CREATE INDEX IF NOT EXISTS idx_group_members ON group_members(group_id, record_id)")
+    except Exception:
+        pass
     con.close()
     _seed_sources(db_path)
     threading.Thread(target=_scheduler_loop, args=(db_path,), daemon=True).start()
@@ -628,18 +632,16 @@ def create_app(db_path: str) -> Flask:
         d = request.get_json(force=True)
         con = get_db(db_path)
         scope = d.get("scope", "global")
-        if scope not in ("global", "source", "search", "group", "entity"):
-            return jsonify({"error": "bad scope"}), 400
         rule = d.get("rule", "keep_all")
-        if rule not in ("keep_all", "years_from_record", "days_from_capture", "one_shot"):
-            return jsonify({"error": "bad rule"}), 400
         value = d.get("value")
-        if rule in ("years_from_record", "days_from_capture") and not value:
-            return jsonify({"error": "value required for this rule"}), 400
-        pid = retention.add_policy(
-            con, scope, rule, value=int(value) if value else None,
-            scope_ref=d.get("scope_ref"), armed=bool(d.get("armed", True)),
-        )
+        try:
+            with _LOCK:
+                pid = retention.add_policy(
+                    con, scope, rule, value=int(value) if value else None,
+                    scope_ref=d.get("scope_ref"), armed=bool(d.get("armed", True)),
+                )
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
         return jsonify({"policy_id": pid})
 
     @app.route("/api/policies/<pid>", methods=["DELETE"])
@@ -660,11 +662,17 @@ def create_app(db_path: str) -> Flask:
     @app.route("/api/retention/preview")
     def api_preview():
         con = get_db(db_path)
+        pols = {
+            p["policy_id"]: {"policy_id": p["policy_id"], "scope": p["scope"],
+                             "scope_ref": p["scope_ref"], "rule": p["rule"], "value": p["value"]}
+            for p in _query(con, "SELECT policy_id, scope, scope_ref, rule, value FROM policies WHERE armed = TRUE")
+        }
         with _LOCK:
             res = retention.dry_run(con)
-        pol = res["policy"]
         marks = _one(con, "SELECT COUNT(*) AS n FROM purge_marks")["n"]
-        return {"policy": pol, **res, "marks": marks}
+        for pp in res["per_policy"]:
+            pp.update(pols.get(pp["policy_id"]) or {})
+        return {**res, "marks": marks}
 
     @app.route("/api/retention/mark", methods=["POST"])
     def api_mark():
