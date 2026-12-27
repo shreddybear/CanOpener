@@ -1042,12 +1042,15 @@ def create_app(db_path: str) -> Flask:
         first = " ".join(tokens[:-1])
         exact = " ".join(tokens)
         con = get_db(db_path)
+        # grouped by norm only: one entity can carry several raw spellings,
+        # and a per-(norm, raw, type) group would split its record count and
+        # source list across rows, of which only the first ever survives
         rows = _query(
             con,
             """
             SELECT em.entity_norm,
                    MIN(em.entity_raw) AS entity_raw,
-                   em.entity_type,
+                   MIN(em.entity_type) AS entity_type,
                    COUNT(DISTINCT em.record_id) AS n,
                    string_agg(DISTINCT r.source_id, ', ') AS sources
             FROM entity_mentions em
@@ -1055,7 +1058,7 @@ def create_app(db_path: str) -> Flask:
             WHERE em.entity_norm = ?
                OR em.entity_norm ILIKE '%' || ?
                OR (? <> '' AND em.entity_norm ILIKE ? || ' %')
-            GROUP BY em.entity_norm, em.entity_raw, em.entity_type
+            GROUP BY em.entity_norm
             ORDER BY n DESC
             LIMIT 1500
             """,
@@ -1077,12 +1080,14 @@ def create_app(db_path: str) -> Flask:
             c_last = parts[-1]
             c_first = " ".join(parts[:-1])
             rel = None
-            if c_last == last and relates(c_first, first):
-                rel = "same last name" if not first else ("same person, different spelling" if c_first == first else "first-name match")
+            if first and c_last == last and c_first == first:
+                # must be tested first: the same-name case also satisfies the
+                # "same last name" branch below (relates is reflexive)
+                rel = "exact match"
+            elif c_last == last and relates(c_first, first):
+                rel = "same last name" if not first else "first-name match"
             elif first and c_first == first and relates(c_last, last):
                 rel = "first-name abbreviation"
-            elif first and c_last == last and c_first == first:
-                rel = "exact match"
             if not rel:
                 continue
             r["match"] = rel
@@ -1096,13 +1101,13 @@ def create_app(db_path: str) -> Flask:
                 """
                 SELECT em.entity_norm,
                        MIN(em.entity_raw) AS entity_raw,
-                       em.entity_type,
+                       MIN(em.entity_type) AS entity_type,
                        COUNT(DISTINCT em.record_id) AS n,
                        string_agg(DISTINCT r.source_id, ', ') AS sources
                 FROM entity_mentions em
                 JOIN records r ON r.record_id = em.record_id
                 WHERE em.entity_norm IN (?, ?)
-                GROUP BY em.entity_norm, em.entity_raw, em.entity_type
+                GROUP BY em.entity_norm
                 """,
                 [first + " " + last[0], first + " " + last[:2]],
             )
