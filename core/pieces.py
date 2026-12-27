@@ -103,10 +103,42 @@ def fetch_piece(source_id: str, cache_dir: pathlib.Path, progress=None) -> pathl
         zst.unlink(missing_ok=True)
         raise RuntimeError(f"checksum mismatch for {source_id}: piece is not intact")
     raw = cache_dir / meta["file"][: -len(".zst")]
-    if not (raw.exists() and raw.stat().st_size > 0):
-        with open(zst, "rb") as fi, open(raw, "wb") as fo:
+    stale = raw.with_name(raw.name + ".tmp")
+    if raw.exists():
+        if _piece_intact(raw):
+            stale.unlink(missing_ok=True)
+            return raw
+        raw.unlink()  # partial/corrupt from a crashed decompress — redo it
+    try:
+        with open(zst, "rb") as fi, open(stale, "wb") as fo:
             zstd.ZstdDecompressor().copy_stream(fi, fo)
+        stale.rename(raw)
+    except BaseException:
+        stale.unlink(missing_ok=True)
+        raise
     return raw
+
+
+def _piece_intact(raw: pathlib.Path) -> bool:
+    """A .duckdb is only trusted when it opens and carries all three tables.
+
+    Before the atomic rename, a decompress that died mid-write left a
+    partial file at the final name; this is how that gets detected and
+    re-done instead of ingested.
+    """
+    import duckdb
+
+    try:
+        c = duckdb.connect(str(raw), read_only=True)
+    except Exception:
+        return False
+    try:
+        tables = {r[0] for r in c.execute("SHOW TABLES").fetchall()}
+        return {"records", "entity_mentions", "sources"} <= tables
+    except Exception:
+        return False
+    finally:
+        c.close()
 
 
 def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
@@ -116,7 +148,8 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
     single transaction — a failed load rolls back and leaves the previous data
     exactly as it was. Returns the source's record count after ingest.
     """
-    con.execute(f"ATTACH '{raw_path}' AS piece (READ_ONLY)")
+    # bound, not spliced: the path may carry quotes (user-chosen data dir)
+    con.execute("ATTACH ? AS piece (READ_ONLY)", [str(raw_path)])
     try:
         con.execute("BEGIN TRANSACTION")
         try:
@@ -160,6 +193,7 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
         con.execute(
             "INSERT INTO entity_norms "
             "SELECT DISTINCT em.entity_norm FROM piece.entity_mentions em "
+            "WHERE em.entity_norm IS NOT NULL "
             "EXCEPT SELECT entity_norm FROM entity_norms"
         )
     finally:
