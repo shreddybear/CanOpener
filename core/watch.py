@@ -76,7 +76,10 @@ def scan_watch(con: duckdb.DuckDBPyConnection, watch: dict, since: str | None = 
     over entity_mentions, then a whole-word match in Python (so 'BROOKFIELD'
     catches 'BROOKFIELD CORPORATIONS' but not 'BROOKFIELDISH')."""
     en = watch.get("entity_norm") or _norm(watch["name"])
-    word_re = __import__("re").compile(r"\b" + __import__("re").escape(en) + r"\b")
+    # Lookarounds, not \b: a name may start or end with punctuation (INC.,
+    # C-CORE), where \b either refuses to match or matches inside a longer
+    # word (INC. would match INC.EXTRA).
+    word_re = re.compile(r"(?<!\w)" + re.escape(en) + r"(?!\w)")
     if since:
         rows = con.execute(
             """
