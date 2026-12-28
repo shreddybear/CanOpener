@@ -21,6 +21,9 @@
   const MONO = "Consolas,'Liberation Mono',Menlo,monospace";
 
   let st = null;         // {rec, layout, mode, zoom, color, shapes, drawing}
+  let cacheCv = null;    // offscreen bitmap of the sheet, at zoomed pixel size
+  let cacheValid = false;
+  let rafPending = false;
 
   function $(id) { return document.getElementById(id); }
   function money(v) {
@@ -755,17 +758,44 @@
     const cv = $("report-canvas");
     if (!st) return;
     const H = totalH(st.layout, st.mode);
-    cv.width = W * st.zoom;
-    cv.height = H * st.zoom;
-    cv.style.width = cv.width + "px";
-    cv.style.height = cv.height + "px";
+    const pw = Math.round(W * st.zoom);
+    const ph = Math.round(H * st.zoom);
+    if (!cacheValid || !cacheCv || cacheCv.width !== pw || cacheCv.height !== ph) {
+      // re-rasterize the sheet only when layout, mode or zoom (or the flag
+      // image) changed — every other render is a blit + the shape layer
+      if (!cacheCv) cacheCv = document.createElement("canvas");
+      if (cacheCv.width !== pw) cacheCv.width = pw;
+      if (cacheCv.height !== ph) cacheCv.height = ph;
+      const cctx = cacheCv.getContext("2d");
+      cctx.save();
+      cctx.scale(st.zoom, st.zoom);
+      drawReport(cctx, st.layout, st.mode);
+      cctx.restore();
+      cacheValid = true;
+    }
+    if (cv.width !== pw || cv.height !== ph) {
+      // assigning width clears the canvas — only do it when the size actually
+      // changed, not on every mousemove
+      cv.width = pw;
+      cv.height = ph;
+      cv.style.width = pw + "px";
+      cv.style.height = ph + "px";
+    }
     const ctx = cv.getContext("2d");
+    ctx.drawImage(cacheCv, 0, 0);
     ctx.save();
     ctx.scale(st.zoom, st.zoom);
-    drawReport(ctx, st.layout, st.mode);
     drawShapes(ctx);
     ctx.restore();
     $("zoom-pct").textContent = Math.round(st.zoom * 100) + "%";
+  }
+
+  function invalidReportCache() { cacheValid = false; }
+
+  function scheduleRender() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => { rafPending = false; render(); });
   }
 
   /* ---------- modal ---------- */
@@ -788,6 +818,7 @@
       shapes: [],
       drawing: null,
     };
+    cacheValid = false;
     $("reportmodal").classList.remove("hidden");
     document.querySelectorAll("#reportmodal [data-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mode === st.mode));
     const [url, ar] = flagSpec();
@@ -795,7 +826,7 @@
       flagUrl0 = url;
       flagAr = ar;
       flagImg = new Image();
-      flagImg.onload = () => render();
+      flagImg.onload = () => { invalidReportCache(); render(); };
       flagImg.src = url;
     }
     render();
@@ -865,7 +896,7 @@
       if (!st || !st.drawing) return;
       st.drawing.w = e.offsetX / st.zoom - start.x;
       st.drawing.h = e.offsetY / st.zoom - start.y;
-      render();
+      scheduleRender();
     });
     const finish = () => {
       if (!st || !st.drawing) return;
@@ -890,11 +921,12 @@
         if (!st) return;
         st.mode = b.dataset.mode;
         document.querySelectorAll("#reportmodal [data-mode]").forEach((x) => x.classList.toggle("on", x === b));
+        invalidReportCache();
         render();
       }));
 
-    $("zoom-in").addEventListener("click", () => { if (st) { st.zoom = Math.min(3, st.zoom + 0.15); render(); } });
-    $("zoom-out").addEventListener("click", () => { if (st) { st.zoom = Math.max(0.3, st.zoom - 0.15); render(); } });
+    $("zoom-in").addEventListener("click", () => { if (st) { st.zoom = Math.min(3, st.zoom + 0.15); invalidReportCache(); render(); } });
+    $("zoom-out").addEventListener("click", () => { if (st) { st.zoom = Math.max(0.3, st.zoom - 0.15); invalidReportCache(); render(); } });
 
     $("report-copyimg").addEventListener("click", async () => {
       if (!st) return;
