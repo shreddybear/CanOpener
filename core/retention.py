@@ -240,28 +240,32 @@ def unmark(con: duckdb.DuckDBPyConnection, policy_id: str | None = None) -> int:
 def purge(con: duckdb.DuckDBPyConnection, grace_seconds: int = DEFAULT_GRACE_SECONDS) -> int:
     """Delete only records whose mark is older than the grace period.
 
-    S9 will rework this into one transaction with the dependent rows
-    (mentions, watch hits, group membership); today the follow-up deletes
-    clean orphans separately.
+    One transaction: the expiring ids go into a temp table, then the
+    dependent rows (mentions, watch hits, group membership), the records
+    and finally the marks are deleted by id. That replaces the old
+    follow-up delete that anti-joined every mention row against records.
     """
-    con.execute(
-        f"""
-        DELETE FROM records WHERE record_id IN (
+    con.execute("BEGIN TRANSACTION")
+    try:
+        con.execute(
+            f"""
+            CREATE TEMP TABLE _purge_ids AS
             SELECT record_id FROM purge_marks
             WHERE marked_at < now() - INTERVAL '{int(grace_seconds)} seconds'
+            """
         )
-        """
-    )
-    con.execute(
-        """
-        DELETE FROM entity_mentions WHERE record_id NOT IN (SELECT record_id FROM records)
-        """
-    )
-    con.execute(
-        f"""
-        DELETE FROM purge_marks WHERE marked_at < now() - INTERVAL '{int(grace_seconds)} seconds'
-        """
-    )
+        for table in ("entity_mentions", "watch_hits", "group_members", "records"):
+            con.execute(
+                f"DELETE FROM {table} WHERE record_id IN (SELECT record_id FROM _purge_ids)"
+            )
+        con.execute(
+            "DELETE FROM purge_marks WHERE record_id IN (SELECT record_id FROM _purge_ids)"
+        )
+        con.execute("COMMIT")
+        con.execute("DROP TABLE IF EXISTS _purge_ids")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
     return con.execute("SELECT COUNT(*) FROM purge_marks").fetchone()[0]
 
 
