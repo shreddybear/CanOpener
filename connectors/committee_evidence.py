@@ -14,7 +14,6 @@ from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_r
 SOURCE_ID = "committee_evidence"
 ORIGIN = "https://www.ourcommons.ca/Content/Committee/"
 
-PARTY_RE = re.compile(r"\(([^()]*)\)\s*$")
 PARTY_TAIL = re.compile(r"\b(Lib\.?|Cons\.?|Conservative|New Dem\.?|NDP|Bloc|Green|Grn\.?|Ind\.?|C\.?Q|Ref)(\.\??)?$", re.I)
 
 

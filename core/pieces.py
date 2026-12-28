@@ -32,10 +32,6 @@ PIECES: dict[str, dict] = _MANIFEST["pieces"]
 _CHUNK = 1 << 20
 
 
-def piece_ids() -> list[str]:
-    return sorted(PIECES)
-
-
 def piece_meta(source_id: str) -> dict:
     return PIECES[source_id]
 

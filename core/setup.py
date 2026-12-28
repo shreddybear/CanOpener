@@ -4,12 +4,9 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import time
 import urllib.parse
 import urllib.request
-
-import duckdb
 
 
 def _get(url: str, timeout: int = 60) -> bytes:
@@ -1066,76 +1063,6 @@ def fetch_committee_evidence(dest: pathlib.Path, print=print) -> pathlib.Path:
     return dest
 
 
-def fetch_hansard(dest: pathlib.Path, count: int = 250, print=print) -> pathlib.Path:
-    """Official House of Commons Hansard XML, newest sittings first.
-
-    The per-sitting XML on ourcommons.ca is WAF-protected against bulk
-    pulls, but the Library of Parliament's open data is archived on the
-    Wayback Machine, so we enumerate the archived sittings (CDX) and
-    download them from there — same official bytes, no bot-wall.
-    """
-    import urllib.parse as _up
-
-    dest.mkdir(parents=True, exist_ok=True)
-    # current session (one page request)
-    page = _get("https://www.ourcommons.ca/DocumentViewer/en/house/latest-sitting", timeout=60).decode("utf-8", "ignore")
-    m = re.search(r"/documentviewer/en/(\d{2})-(\d)/house/sitting-(\d+)/", page, re.I)
-    if not m:
-        raise RuntimeError("hansard: could not determine the current session/sitting")
-    sess = m.group(1) + m.group(2)
-    latest = int(m.group(3))
-    print(f"  hansard: session {sess}, latest sitting {latest} — enumerating archived sittings")
-
-    cdx = _get(
-        "http://web.archive.org/cdx/search/cdx?" + _up.urlencode({
-            "url": f"www.ourcommons.ca/Content/House/{sess}/Debates/",
-            "matchType": "prefix",
-            "fl": "timestamp,original",
-            "filter": "statuscode:200",
-            "collapse": "urlkey",
-            "limit": "10000",
-        }),
-        timeout=180,
-    ).decode("utf-8", "ignore")
-    sittings: dict[int, tuple[str, str]] = {}
-    for line in cdx.strip().splitlines():
-        parts = line.split(" ")
-        if len(parts) < 2:
-            continue
-        ts, orig = parts[0], parts[1]
-        mm = re.search(r"HAN(\d+)-E\.XML$", orig)
-        if mm and "/Debates/" in orig:
-            sittings[int(mm.group(1))] = (ts, orig)
-    if not sittings:
-        raise RuntimeError("hansard: no archived sittings found on Wayback")
-    newest = sorted(sittings, reverse=True)[:count]
-    print(f"  hansard: {len(sittings)} sittings archived, fetching newest {len(newest)}")
-    got = 0
-    for n in newest:
-        path = dest / f"HAN{n}-E.XML"
-        if path.exists() and path.stat().st_size > 1000:
-            got += 1
-            continue
-        ts, orig = sittings[n]
-        url = f"http://web.archive.org/web/{ts}id_/{orig}"
-        try:
-            data = _get(url, timeout=300)
-        except Exception:
-            time.sleep(5)
-            try:
-                data = _get(url, timeout=300)
-            except Exception as e:
-                print(f"  hansard: sitting {n} download failed ({str(e)[:60]}) — skipping")
-                continue
-        if b"<?xml" in data[:64]:
-            _save(data, path)
-            got += 1
-            if got % 25 == 0:
-                print(f"  hansard: {got}/{len(newest)} sittings")
-    if got == 0:
-        raise RuntimeError("hansard: no sittings fetched")
-    return dest
-
 
 def fetch_crtc(dest: pathlib.Path, print=print) -> pathlib.Path:
     """CRTC decisions, notices & orders + hearing transcripts — Wayback.
@@ -1279,34 +1206,6 @@ def fetch_youtube(dest: pathlib.Path, print=print) -> pathlib.Path:
     print(f"  youtube: using cached catalogue ({f.stat().st_size:,} bytes)")
     return dest
 
-
-STARTER_PACKS: list[dict] = [
-    {
-        "id": "quick",
-        "name": "Quick start",
-        "desc": "The small sources — a few minutes of downloading",
-        "sources": ["estimates", "elections_results", "spend", "travel", "news"],
-    },
-    {
-        "id": "minimum",
-        "name": "Bare minimum",
-        "desc": "The smallest set that gives real cross-source connections: the two lobbying registries + election finance (~250 MB, a few minutes). Add grants (~2.5 GB) for the money-flow side.",
-        "sources": ["lobbying_reg", "lobbying_mcr", "elections", "elections_results"],
-    },
-    {
-        "id": "money",
-        "name": "Money & deals",
-        "desc": "Grants, contracts, spending, budgets and election finance",
-        "sources": ["grants", "contracts", "contracts_pd", "spend", "estimates",
-                    "debt_charges", "elections", "elections_results"],
-    },
-    {
-        "id": "parliament",
-        "name": "Parliament",
-        "desc": "Debate, committees, bills and briefing notes (Hansard and committee evidence are big — allow hours)",
-        "sources": ["hansard", "committee_meetings", "committee_evidence", "bills", "briefing_notes"],
-    },
-]
 
 
 # The Data screen's group presets — disjoint, so toggling one on (its sources

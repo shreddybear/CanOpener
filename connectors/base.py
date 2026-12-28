@@ -3,8 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from typing import Iterator
 
 import duckdb
@@ -77,10 +76,6 @@ def insert_mentions(con: duckdb.DuckDBPyConnection, rows: list[tuple]) -> None:
 def make_record_id(source_id: str, source_ref: str, part: str = "") -> str:
     h = hashlib.sha256(f"{source_id}|{source_ref}|{part}".encode()).hexdigest()
     return f"rec-{h[:24]}"
-
-
-def content_hash_of(*parts: str) -> str:
-    return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 
 @dataclass

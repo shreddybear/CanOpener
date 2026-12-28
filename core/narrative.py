@@ -435,7 +435,6 @@ class DeterministicProvider(NarrativeProvider):
 
     def _t_committee_meetings(self, rec, mentions):
         e = _e(rec.get("extra"))
-        subjects = _text(e.get("subjects"))
         lead = _sent([
             str(rec.get("title") or "").strip(),
             f"status: {e['status']}" if e.get("status") else "",
@@ -592,7 +591,6 @@ class DeterministicProvider(NarrativeProvider):
         return Narrative(lead=lead, facts=_f(ACTION_REQUIRED=e.get("action_required")))
 
     def _t_default(self, rec, mentions):
-        e = _e(rec.get("extra"))
         amount = _money(rec.get("amount"))
         lead = _sent([
             str(rec.get("title") or "Record"),

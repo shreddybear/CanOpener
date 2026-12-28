@@ -720,7 +720,6 @@ def create_app(db_path: str) -> Flask:
         )
         for m in merges:
             m["reverted_at"] = _ser(m["reverted_at"])
-        top = []
         if stats["n"] <= 5000:
             co = _query(
                 con,

@@ -66,7 +66,7 @@ class LobbyingMcrConnector(ConnectorBase):
         ent_nf = ""
         if self.only_new:
             con.execute(
-                f'''CREATE TEMP TABLE _mcr_new AS
+                '''CREATE TEMP TABLE _mcr_new AS
                     SELECT "COMLOG_ID" FROM "primary"
                     WHERE ('rec-' || substr(sha256('lobbying_mcr|' || "COMLOG_ID" || '|'), 1, 24))
                           NOT IN (SELECT record_id FROM records WHERE source_id='lobbying_mcr')'''

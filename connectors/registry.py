@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib
 import pathlib
 
-import connectors as _pkg
 from connectors.base import ConnectorBase, SourceSpec
 
 

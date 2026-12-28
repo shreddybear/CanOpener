@@ -95,7 +95,7 @@ publishes ready-to-run builds — no Python, no git, no launcher:
 | any OS | `CanOpener-<date>.zip` — the source, for the `install.sh` / `install.bat` route |
 
 The installers carry the app, not the data: first launch opens the same Data
-screen as above (full bundle / per-source prebuilt / official / live-only).
+screen as above (per-source prebuilt / official / live-only).
 The database and all downloads live in a per-user folder that an uninstall
 never touches:
 
@@ -147,9 +147,9 @@ app-menu entry.
 1. Double-click the launcher → install runs in ~2 minutes (window
    libraries dominate) → the window opens → the first-run screen asks how
    you want to get the data.
-2. Pick: the full bundle (2.35 GB download + unpack, progress bar), a
-   starter pack or a hand-picked source list (background download +
-   ingest), or live-only.
+2. Pick, per source: prebuilt (download the prepared set), official
+   (background download + ingest from the government files), or
+   live-only (each search queries the portal and caches locally).
 3. Search — instant for local data; live-portal wait for the rest.
 4. Optional: save a search with a schedule (Saved tab) and it runs in the
    background, captured as groups.

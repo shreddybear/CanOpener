@@ -218,9 +218,3 @@ def sources_summary(con: duckdb.DuckDBPyConnection) -> list[tuple]:
         FROM sources s ORDER BY s.source_id
         """
     ).fetchall()
-
-
-def normalize_name(raw: str | None) -> str:
-    if not raw or raw.strip().lower() in ("null", ""):
-        return ""
-    return " ".join(raw.strip().upper().split())

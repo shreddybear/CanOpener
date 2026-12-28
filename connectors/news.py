@@ -9,7 +9,7 @@ from datetime import datetime
 
 import duckdb
 
-from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
+from connectors.base import ConnectorBase, SourceSpec, insert_records
 
 # Current-affairs feeds: Canadian, US, and international wire/news services.
 FEEDS: list[tuple[str, str]] = [

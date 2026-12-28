@@ -21,7 +21,6 @@ marked twice. Nothing here deletes: mark, then purge after the grace period.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
 
 import duckdb
 

@@ -68,7 +68,6 @@ class LobbyingRegConnector(ConnectorBase):
         r_last = self._clean(p[c(p, "RGSTRNT_LAST")]) if c(p, "RGSTRNT_LAST") else ""
         r_first = self._clean(p[c(p, "RGSTRNT_1ST")]) if c(p, "RGSTRNT_1ST") else ""
         client = self._clean(p[c(p, "EN_CLIENT_ORG")]) if c(p, "EN_CLIENT_ORG") else ""
-        prof = p[c(p, "CLIENT_ORG_CORP_PROFIL")] if c(p, "CLIENT_ORG_CORP_PROFIL") else ""
         rep_l = self._clean(p[c(p, "REP_LAST")]) if c(p, "REP_LAST") else ""
         rep_f = self._clean(p[c(p, "REP_1ST")]) if c(p, "REP_1ST") else ""
         posted = self._clean(p[c(p, "POSTED_DATE")]) if c(p, "POSTED_DATE") else ""

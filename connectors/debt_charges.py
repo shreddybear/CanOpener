@@ -9,7 +9,7 @@ from datetime import datetime
 import duckdb
 import pandas as pd
 
-from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
+from connectors.base import ConnectorBase, SourceSpec, insert_records
 
 DEBT_URL = "https://donnees-data.tpsgc-pwgsc.gc.ca/ba1/fraisdettepublique-publicdebtcharges/fraisdettepublique-publicdebtcharges.csv"
 
@@ -89,7 +89,6 @@ class DebtChargesConnector(ConnectorBase):
             label = r.instrument or r.debt_type2 or r.debt_type1
             if not label:
                 continue
-            parts = [p for p in (r.debt_type2, r.debt_type3, r.debt_type4) if p]
             row_id = f"debt_charges|{r.fy}|{r.debt_type1}|{r.debt_type2}|{r.debt_type3}|{r.debt_type4}|{r.instrument}|{r.currency}|{r.rate}|{r.principal}|{r.interest}"
             rid = "rec-" + hashlib.sha256(row_id.encode()).hexdigest()[:24]
             ref = f"debt_charges|{r.fy}|{r.debt_type2}|{r.instrument}"

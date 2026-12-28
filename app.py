@@ -326,7 +326,7 @@ def _write_server_note(db_path: str, where: str, reused: bool) -> None:
 
         note = pathlib.Path(db_path).parent / "canopener-server.txt"
         note.write_text(
-            (f"(reused an already-running server) " if reused else "")
+            ("(reused an already-running server) " if reused else "")
             + f"CanOpener server: {where}\n"
             f"started: {_time.strftime('%Y-%m-%d %H:%M:%S')}\n",
             encoding="utf-8",
