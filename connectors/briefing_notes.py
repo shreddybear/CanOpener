@@ -61,7 +61,7 @@ class BriefingNotesConnector(ConnectorBase):
         url = f"{OGC_HOST}/data/en/dataset/ee9bd7e8-90a5-45db-9287-85c8cf3589b6"
         rows = []
         ents = []
-        for i, row in enumerate(df.itertuples(index=False)):
+        for row in df.itertuples(index=False):
             g = row._asdict() if hasattr(row, "_asdict") else {}
             def pick(*names):
                 for n in names:
@@ -74,13 +74,19 @@ class BriefingNotesConnector(ConnectorBase):
             if not ref and not title:
                 continue
             rdate = _iso(pick("date_received", "Date Received"))
-            key = f"briefing_notes|{i}|{ref}"
-            rid = "rec-" + hashlib.sha256(key.encode()).hexdigest()[:24]
+            stored_title = title or "(untitled note)"
             sector = pick("originating_sector_en", "Originating Sector EN")
             addressee = pick("addressee", "Addressee")
             action = pick("action_required", "Action Required")
             org = pick("owner_org_title", "Owner Org Title")
             org_id = pick("owner_org", "Owner Org")
+            # B19: the id is built from the note's own content, not its row
+            # position — the row index used to be in the key, so any
+            # re-ingest that reordered the file re-keyed every note and
+            # orphaned the groups / watch hits / keep flags pointing at the
+            # old ids
+            key = "briefing_notes|" + "|".join([ref, stored_title, rdate or "", addressee, sector, org])
+            rid = "rec-" + hashlib.sha256(key.encode()).hexdigest()[:24]
             extra = {
                 "title_fr": pick("title_fr", "Title FR"),
                 "originating_sector": sector,
@@ -93,7 +99,7 @@ class BriefingNotesConnector(ConnectorBase):
             rows.append(
                 (rid, "briefing_notes", ref or None, url, self.mirror_url or None, None, rdate,
                  now, self.fetch_method, hashlib.sha256(key.encode()).hexdigest(),
-                 title or "(untitled note)", None, None, False, json.dumps(extra))
+                 stored_title, None, None, False, json.dumps(extra))
             )
             if addressee:
                 ents.append((rid, addressee.upper(), addressee, "person", "addressee"))
