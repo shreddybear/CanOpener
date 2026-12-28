@@ -38,6 +38,16 @@ function setConsole(open) {
 
 $("btn-console").addEventListener("click", () => setConsole($("console").classList.contains("hidden")));
 
+// the console sits on the right edge; start it just below the header so the
+// header's action buttons (theme / Console / Stop) stay reachable while it's open
+(function () {
+  const h = document.querySelector("header");
+  const c = $("console");
+  const place = () => { c.style.top = h.offsetHeight + "px"; };
+  place();
+  window.addEventListener("resize", place);
+})();
+
 // Progress bars (top of the console panel): a bar appears when work starts,
 // fills as it runs, holds full for a beat when it finishes, then fades out.
 // indeterminate (the sliding bar) for work with no real progress — a single
