@@ -9,7 +9,7 @@ from datetime import datetime
 
 import duckdb
 
-from connectors.base import ConnectorBase, SourceSpec
+from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
 
 # Current-affairs feeds: Canadian, US, and international wire/news services.
 FEEDS: list[tuple[str, str]] = [
@@ -129,15 +129,7 @@ class NewsConnector(ConnectorBase):
                  json.dumps(extra))
             )
         if rows:
-            con.executemany(
-                """
-                INSERT INTO records
-                (record_id, source_id, source_ref, source_url, mirror_url, snapshot_at,
-                 record_date, capture_date, fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                rows,
-            )
+            insert_records(con, rows)
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("news is class B (feed)")

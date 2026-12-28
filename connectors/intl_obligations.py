@@ -9,7 +9,7 @@ from datetime import datetime
 import duckdb
 import pandas as pd
 
-from connectors.base import ConnectorBase, SourceSpec
+from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
 
 OBL_URL = "https://donnees-data.tpsgc-pwgsc.gc.ca/ba1/obligationscontractint-Intcontractobligations/obligationscontractint-Intcontractobligations.csv"
 
@@ -103,17 +103,6 @@ class IntlObligationsConnector(ConnectorBase):
             if r.dept:
                 ents.append((rid, r.dept.upper(), r.dept, "org", "department"))
         if rows:
-            con.executemany(
-            """
-            INSERT INTO records
-            (record_id, source_id, source_ref, source_url, mirror_url, snapshot_at,
-             record_date, capture_date, fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            rows,
-        )
+            insert_records(con, rows)
         if ents:
-            con.executemany(
-            "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
-            ents,
-        )
+            insert_mentions(con, ents)

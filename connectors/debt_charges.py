@@ -9,7 +9,7 @@ from datetime import datetime
 import duckdb
 import pandas as pd
 
-from connectors.base import ConnectorBase, SourceSpec
+from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
 
 DEBT_URL = "https://donnees-data.tpsgc-pwgsc.gc.ca/ba1/fraisdettepublique-publicdebtcharges/fraisdettepublique-publicdebtcharges.csv"
 
@@ -107,12 +107,4 @@ class DebtChargesConnector(ConnectorBase):
                  title, float(amt) if amt else None, r.currency or "CAD", False, json.dumps(extra))
             )
         if rows:
-            con.executemany(
-            """
-            INSERT INTO records
-            (record_id, source_id, source_ref, source_url, mirror_url, snapshot_at,
-             record_date, capture_date, fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            rows,
-        )
+            insert_records(con, rows)

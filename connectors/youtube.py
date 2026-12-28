@@ -8,7 +8,7 @@ from datetime import datetime
 
 import duckdb
 
-from connectors.base import ConnectorBase, SourceSpec
+from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
 
 
 def _clean(v) -> str:
@@ -86,20 +86,9 @@ class YoutubeConnector(ConnectorBase):
             if ch:
                 ents.append((rid, ch.upper(), ch, "org", "channel"))
         if rows:
-            con.executemany(
-                """
-                INSERT INTO records
-                (record_id, source_id, source_ref, source_url, mirror_url, snapshot_at,
-                 record_date, capture_date, fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                rows,
-            )
+            insert_records(con, rows)
         if ents:
-            con.executemany(
-                "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
-                ents,
-            )
+            insert_mentions(con, ents)
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("youtube is class B (on-demand via core.youtube_fetch)")

@@ -7,7 +7,7 @@ from datetime import datetime
 import duckdb
 import pandas as pd
 
-from connectors.base import ConnectorBase, SourceSpec
+from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
 
 DATASET_URL = "https://open.canada.ca/data/en/dataset/e4f16feb-dc6f-438f-9d76-330f9e2251f5"
 
@@ -282,20 +282,9 @@ class EstimatesConnector(ConnectorBase):
                         continue
                     emit(org, first, col, n, table)
         if rows:
-            con.executemany(
-                """
-                INSERT INTO records
-                (record_id, source_id, source_ref, source_url, mirror_url, snapshot_at,
-                 record_date, capture_date, fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                rows,
-            )
+            insert_records(con, rows)
             if ents:
-                con.executemany(
-                    "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
-                    ents,
-                )
+                insert_mentions(con, ents)
 
     @staticmethod
     def _clean_series(s: pd.Series) -> pd.Series:

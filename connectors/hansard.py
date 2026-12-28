@@ -9,7 +9,7 @@ from datetime import datetime
 
 import duckdb
 
-from connectors.base import ConnectorBase, SourceSpec
+from connectors.base import ConnectorBase, SourceSpec, insert_mentions, insert_records
 
 SOURCE_ID = "hansard"
 
@@ -93,6 +93,29 @@ class HansardConnector(ConnectorBase):
 
     def load(self, con: duckdb.DuckDBPyConnection) -> None:
         now = datetime.now()
+        # rows accumulate across sitting files and are inserted in ~100k
+        # batches — one vectorized insert each, memory capped (S1)
+        batch: list[tuple] = []  # (rid, ref, source_url, rec_date, title, extra_json)
+        ents: list[tuple] = []
+        batch_limit = 100_000
+
+        def flush() -> None:
+            nonlocal batch, ents
+            if not batch:
+                return
+            insert_records(
+                con,
+                [
+                    (rid, SOURCE_ID, ref, source_url, self.mirror_url or None, self.snapshot_at,
+                     rec_date, now, self.fetch_method,
+                     hashlib.sha256(ref.encode()).hexdigest(), title, None, "CAD", False, extra)
+                    for rid, ref, source_url, rec_date, title, extra in batch
+                ],
+            )
+            insert_mentions(con, ents)
+            batch = []
+            ents = []
+
         for f in sorted(self.dir.glob("*.XML")):
             try:
                 root = ET.fromstring(f.read_bytes())
@@ -120,7 +143,6 @@ class HansardConnector(ConnectorBase):
                     subjects[iv.get("id", "")] = title
 
             recs = []
-            ents = []
             for iv in root.iter("Intervention"):
                 ps = iv.find("PersonSpeaking")
                 aff_el = ps.find("Affiliation") if ps is not None else None
@@ -150,29 +172,12 @@ class HansardConnector(ConnectorBase):
                 }
                 if party:
                     extra["party"] = party
-                recs.append((rid, ref, rec_date or None, title, json.dumps(extra)))
+                recs.append((rid, ref, source_url, rec_date or None, title, json.dumps(extra)))
                 if speaker.upper() != "THE SPEAKER":
                     ents.append((rid, speaker.upper(), speaker, "person", "speaker"))
                 if party:
                     ents.append((rid, party.upper(), party, "party", "party"))
-
-            if recs:
-                con.executemany(
-                    """
-                    INSERT INTO records
-                    (record_id, source_id, source_ref, source_url, mirror_url, snapshot_at,
-                     record_date, capture_date, fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    [
-                        (rid, SOURCE_ID, ref, source_url, self.mirror_url or None, self.snapshot_at,
-                         rec_date, now, self.fetch_method,
-                         hashlib.sha256(ref.encode()).hexdigest(), title, None, "CAD", False, extra)
-                        for rid, ref, rec_date, title, extra in recs
-                    ],
-                )
-                if ents:
-                    con.executemany(
-                        "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
-                        ents,
-                    )
+            batch.extend(recs)
+            if len(batch) >= batch_limit:
+                flush()
+        flush()
