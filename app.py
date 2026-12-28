@@ -4,6 +4,7 @@ import argparse
 import pathlib
 
 from app.server import create_app, register_shutdown_hooks, register_window_close
+from core import db as dbmod
 
 ROOT = pathlib.Path(__file__).parent
 
@@ -333,6 +334,57 @@ def _write_server_note(db_path: str, where: str, reused: bool) -> None:
         pass
 
 
+def _say_native(title: str, message: str) -> None:
+    """A native dialog — the only user feedback available before the window
+    exists (on a first launch with a pending migration there is no window yet).
+    Windows: a real message box; elsewhere: the console (the console build has
+    one)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(0, message, title, 0x40)
+            return
+        except Exception:
+            pass
+    print(message, flush=True)
+
+
+def _first_run_notice(db_path: str, native: bool) -> None:
+    """The one-time B19 rekey is pending on this database. That first launch
+    then spends its startup re-keying (tens of seconds) with no window yet in
+    window mode, so say so — otherwise the app looks frozen. Cheap read-only
+    pre-check; nothing is written here."""
+    if not pathlib.Path(db_path).exists():
+        return  # fresh install: no data to rekey
+    try:
+        con = dbmod.open_db(db_path, create=False)
+    except Exception:
+        return
+    try:
+        needed = dbmod.briefing_rekey_needed(con)
+    except Exception:
+        needed = False
+    finally:
+        con.close()
+    if not needed:
+        return
+    if native:
+        _say_native(
+            "CanOpener — first run",
+            "Preparing your data on this first run:\n\n"
+            "Briefing note identifiers are being re-keyed to a stable scheme.\n"
+            "This happens once and takes up to a minute; no window appears\n"
+            "until it finishes. Please wait.",
+        )
+    else:
+        print(
+            "first run: re-keying briefing note ids (one-time, up to a minute) — "
+            "the server is ready only after it finishes",
+            flush=True,
+        )
+
+
 def _serve(app, host: str, port: int, servers: list) -> None:
     """Serve until the server is shut down (the web UI's Stop button).
 
@@ -357,6 +409,7 @@ def run_window(db_path: str, port: int) -> None:
 
     reusing = _port_open(port)
     if not reusing:
+        _first_run_notice(db_path, native=True)
         app = _create_server_app(db_path)
         servers: list = []
         register_shutdown_hooks(servers)
@@ -390,6 +443,8 @@ def run_server(db_path: str, host: str, port: int, lan_only: bool) -> None:
         print(f"a CanOpener server is already running at {where} - reusing it; nothing new was started.")
         _write_server_note(db_path, where, reused=True)
         return
+
+    _first_run_notice(db_path, native=False)
 
     if lan_only and host in ("", "auto"):
         ip = _lan_ip()

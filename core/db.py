@@ -109,6 +109,86 @@ def add_entity_norms(con: duckdb.DuckDBPyConnection, norms: list[str]) -> None:
         )
 
 
+def _bn_new_rid_expr() -> str:
+    # must match the key the briefing_notes connector builds:
+    # "briefing_notes|{ref}|{title}|{date}|{addressee}|{sector}|{owner_org}"
+    return (
+        "'rec-' || substr(sha256("
+        "'briefing_notes|' || COALESCE(source_ref, '') || '|' || title || '|' || "
+        "COALESCE(record_date::VARCHAR, '') || '|' || COALESCE(extra::JSON->>'addressee', '') || '|' || "
+        "COALESCE(extra::JSON->>'originating_sector', '') || '|' || COALESCE(extra::JSON->>'owner_org', '')), 1, 24)"
+    )
+
+
+def _bn_rekey_count(con: duckdb.DuckDBPyConnection) -> int:
+    """How many briefing note ids differ from their stable content id."""
+    con.execute(
+        "CREATE TEMP TABLE _bn_map AS "
+        "SELECT record_id AS old_rid, " + _bn_new_rid_expr() + " AS new_rid "
+        "FROM records WHERE source_id = 'briefing_notes'"
+    )
+    try:
+        return con.execute(
+            "SELECT COUNT(*) FROM records r JOIN _bn_map x ON r.record_id = x.old_rid "
+            "WHERE r.record_id <> x.new_rid"
+        ).fetchone()[0]
+    finally:
+        con.execute("DROP TABLE IF EXISTS _bn_map")
+
+
+def briefing_rekey_needed(con: duckdb.DuckDBPyConnection) -> bool:
+    """Cheap pre-check (no writes): True when the one-time B19 rekey has not
+    yet run on this database."""
+    return _bn_rekey_count(con) > 0
+
+
+def migrate_briefing_rekey(con: duckdb.DuckDBPyConnection) -> int:
+    """B19 one-time migration: re-key briefing note ids from the old
+    row-index scheme to the stable content scheme, carrying every reference
+    (groups, watch hits, keep flags, purge marks, mentions) across.
+
+    Returns the number of ids changed (0 when already migrated). Refuses to
+    run rather than merge distinct notes if the content key is not unique.
+    Idempotent. The UPDATE over records (a primary-key change) is the slow
+    part — a tens-of-seconds one-time cost on a large database.
+    """
+    con.execute(
+        "CREATE TEMP TABLE _bn_map AS "
+        "SELECT record_id AS old_rid, " + _bn_new_rid_expr() + " AS new_rid "
+        "FROM records WHERE source_id = 'briefing_notes'"
+    )
+    try:
+        n_need = con.execute(
+            "SELECT COUNT(*) FROM records r JOIN _bn_map x ON r.record_id = x.old_rid "
+            "WHERE r.record_id <> x.new_rid"
+        ).fetchone()[0]
+        if not n_need:
+            return 0
+        n_dup = con.execute(
+            "SELECT COUNT(*) FROM (SELECT new_rid FROM _bn_map GROUP BY new_rid HAVING COUNT(*) > 1)"
+        ).fetchone()[0]
+        if n_dup:
+            raise RuntimeError(f"briefing_notes rekey: {n_dup} content collisions — refusing to merge")
+        con.execute("BEGIN TRANSACTION")
+        try:
+            for t in ("entity_mentions", "group_members", "watch_hits", "record_keeps", "purge_marks"):
+                con.execute(
+                    f"UPDATE {t} SET record_id = x.new_rid FROM _bn_map x "
+                    "WHERE record_id = x.old_rid AND record_id <> x.new_rid"
+                )
+            con.execute(
+                "UPDATE records SET record_id = x.new_rid FROM _bn_map x "
+                "WHERE record_id = x.old_rid AND record_id <> x.new_rid"
+            )
+            con.execute("COMMIT")
+            return n_need
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
+    finally:
+        con.execute("DROP TABLE IF EXISTS _bn_map")
+
+
 def sources_summary(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     return con.execute(
         """

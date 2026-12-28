@@ -345,54 +345,15 @@ def create_app(db_path: str) -> Flask:
     except Exception:
         pass
     try:
-        # B19 one-time migration: briefing note ids used to embed the CSV row
-        # index, so a re-ingest that reordered the file re-keyed every note
-        # and orphaned the groups / watch hits / keep flags / purge marks
-        # pointing at the old ids. Re-key from the stored content (the stable
-        # key the connector now builds) and carry every reference across.
-        # Idempotent: once all ids match the new scheme the count below is 0
-        # and nothing runs.
-        con.execute(
-            """
-            CREATE TEMP TABLE bn_map AS
-            SELECT record_id AS old_rid,
-                   'rec-' || substr(sha256(
-                       'briefing_notes|' || COALESCE(source_ref, '') || '|' || title || '|' ||
-                       COALESCE(record_date::VARCHAR, '') || '|' ||
-                       COALESCE(extra::JSON->>'addressee', '') || '|' ||
-                       COALESCE(extra::JSON->>'originating_sector', '') || '|' ||
-                       COALESCE(extra::JSON->>'owner_org', '')), 1, 24) AS new_rid
-            FROM records WHERE source_id = 'briefing_notes'
-            """
-        )
-        n_need = con.execute(
-            "SELECT COUNT(*) AS n FROM records r JOIN bn_map x ON r.record_id = x.old_rid "
-            "WHERE r.record_id <> x.new_rid"
-        ).fetchone()[0]
-        if n_need:
-            n_dup = con.execute(
-                "SELECT COUNT(*) AS n FROM (SELECT new_rid FROM bn_map "
-                "GROUP BY new_rid HAVING COUNT(*) > 1)"
-            ).fetchone()[0]
-            if n_dup:
-                raise RuntimeError(f"briefing_notes rekey: {n_dup} content collisions — refusing to merge")
-            con.execute("BEGIN TRANSACTION")
-            try:
-                for t in ("entity_mentions", "group_members", "watch_hits", "record_keeps", "purge_marks"):
-                    con.execute(
-                        f"UPDATE {t} SET record_id = x.new_rid FROM bn_map x "
-                        "WHERE record_id = x.old_rid AND record_id <> x.new_rid"
-                    )
-                con.execute(
-                    "UPDATE records SET record_id = x.new_rid FROM bn_map x "
-                    "WHERE record_id = x.old_rid AND record_id <> x.new_rid"
-                )
-                con.execute("COMMIT")
-                print(f"[migration] briefing_notes: rekeyed {n_need} note ids to stable content keys", flush=True)
-            except Exception:
-                con.execute("ROLLBACK")
-                raise
-        con.execute("DROP TABLE IF EXISTS bn_map")
+        # B19 one-time migration: re-key briefing note ids to the stable
+        # content scheme (the old id embedded the CSV row index, so a
+        # reordered re-ingest orphaned every reference to the notes). The
+        # primary-key UPDATE makes this a tens-of-seconds one-time cost on a
+        # large database — app.py shows the user a first-run notice before it
+        # when briefing_rekey_needed() is true.
+        n = dbmod.migrate_briefing_rekey(con)
+        if n:
+            print(f"[migration] briefing_notes: rekeyed {n} note ids to stable content keys", flush=True)
     except Exception:
         pass
     con.close()
