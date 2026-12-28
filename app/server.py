@@ -1365,8 +1365,9 @@ def create_app(db_path: str) -> Flask:
                         _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
                         connector = registry.REGISTRY[sid](str(dest))
                         n = connector.ingest(con)["records_ingested"]
+                        # connector.ingest already synced this source's
+                        # norms into entity_norms — no full re-scan
                         con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
-                        dbmod.sync_entity_norms(con)
                     bump_data_version()
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
