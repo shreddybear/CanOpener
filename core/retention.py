@@ -188,12 +188,23 @@ def dry_run(con: duckdb.DuckDBPyConnection) -> dict:
             "amount_affected": float(row[1] or 0),
             "per_policy": [{"policy_id": pid, "records": n} for pid, n in per],
         }
-    row = con.execute(
-        _affected_query("COUNT(*) AS n, COALESCE(SUM(r.amount), 0) AS amt")
-    ).fetchone()
-    per = con.execute(
-        _affected_query("w.policy_id AS pid, COUNT(*) AS n", group_by="w.policy_id")
-    ).fetchall()
+    # one pass over the expensive winner CTE: land the affected rows in a
+    # per-call temp table, then the totals and the per-policy counts are
+    # cheap aggregates over it (the unique name keeps parallel dry runs
+    # apart, as in search.run_search / watch.scan_watch)
+    tmp = "_dryrun_" + uuid.uuid4().hex
+    try:
+        con.execute(
+            f"CREATE TEMP TABLE {tmp} AS " + _affected_query("w.policy_id, r.amount")
+        )
+        row = con.execute(
+            f"SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amt FROM {tmp}"
+        ).fetchone()
+        per = con.execute(
+            f"SELECT policy_id AS pid, COUNT(*) AS n FROM {tmp} GROUP BY policy_id"
+        ).fetchall()
+    finally:
+        con.execute(f"DROP TABLE IF EXISTS {tmp}")
     return {
         "records_to_remove": int(row[0] or 0),
         "amount_affected": float(row[1] or 0),
