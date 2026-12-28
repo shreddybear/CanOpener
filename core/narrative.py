@@ -586,7 +586,7 @@ class DeterministicProvider(NarrativeProvider):
         e = _e(rec.get("extra"))
         lead = _sent([
             f"Briefing note — {rec.get('title') or ''}".strip(" —"),
-            f"from {e.get('owner_org_title')}" if e.get("owner_org_title") else "",
+            f"from {e.get('owner_org')}" if e.get("owner_org") else "",
             f"to {e.get('addressee')}" if e.get("addressee") else "",
         ])
         return Narrative(lead=lead, facts=_f(ACTION_REQUIRED=e.get("action_required")))
