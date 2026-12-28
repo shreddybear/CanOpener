@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import uuid
 
 import duckdb
 
@@ -72,58 +73,66 @@ def scan_watch(con: duckdb.DuckDBPyConnection, watch: dict, since: str | None = 
     hits found. `since` (ISO date) limits the scan to records captured on/after
     that date (used for real-time detection of fresh records).
 
-    Two-stage for speed on a 10M+ row index: a fast ILIKE substring pre-filter
-    over entity_mentions, then a whole-word match in Python (so 'BROOKFIELD'
-    catches 'BROOKFIELD CORPORATIONS' but not 'BROOKFIELDISH')."""
+    The watch is matched against the small distinct-norms table first (ILIKE
+    pre-filter, then the whole-word regex in Python over that small set, so
+    'BROOKFIELD' catches 'BROOKFIELD CORPORATIONS' but not 'BROOKFIELDISH');
+    the matching norms go into a temp table, and every hit is written with one
+    INSERT...SELECT...ON CONFLICT — so a watch hitting hundreds of thousands
+    of records costs one bulk insert, not one existence check and one INSERT
+    per hit."""
     en = watch.get("entity_norm") or _norm(watch["name"])
     # Lookarounds, not \b: a name may start or end with punctuation (INC.,
     # C-CORE), where \b either refuses to match or matches inside a longer
     # word (INC. would match INC.EXTRA).
     word_re = re.compile(r"(?<!\w)" + re.escape(en) + r"(?!\w)")
-    if since:
-        rows = con.execute(
-            """
-            SELECT em.record_id, em.entity_norm, em.entity_raw
-            FROM entity_mentions em JOIN records r ON r.record_id = em.record_id
-            WHERE em.entity_norm ILIKE ? AND r.capture_date >= ?
-            """,
-            [f"%{en}%", since],
-        ).fetchall()
-    else:
-        rows = con.execute(
-            "SELECT record_id, entity_norm, entity_raw FROM entity_mentions WHERE entity_norm ILIKE ?",
-            [f"%{en}%"],
-        ).fetchall()
-    matched: dict[str, str] = {}
-    for record_id, enorm, eraw in rows:
-        if word_re.search(enorm or ""):
-            matched.setdefault(record_id, eraw or enorm)
-    if not matched:
+    try:
+        norms_ready = bool(con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0])
+    except duckdb.Error:
+        norms_ready = False
+    table = "entity_norms" if norms_ready else "entity_mentions"
+    rows = con.execute(
+        f"SELECT DISTINCT entity_norm FROM {table} WHERE entity_norm ILIKE ?", [f"%{en}%"]
+    ).fetchall()
+    matched_norms = sorted({r[0] for r in rows if word_re.search(r[0] or "")})
+    if not matched_norms:
         return 0
-    # batch-fetch the record details for the matched record ids (chunked IN list)
-    rec_ids = list(matched)
-    details: dict[str, tuple] = {}
-    chunk = 500
-    for i in range(0, len(rec_ids), chunk):
-        part = rec_ids[i : i + chunk]
-        marks = ",".join("?" * len(part))
-        for rid, sid, rdate, amt in con.execute(
-            f"SELECT record_id, source_id, record_date, amount FROM records WHERE record_id IN ({marks})", part
-        ).fetchall():
-            details[rid] = (sid, rdate, amt)
-    new = 0
-    for record_id, entity_raw in matched.items():
-        hit_id = hashlib.sha256(f"{watch['watch_id']}|{record_id}".encode()).hexdigest()[:24]
-        if con.execute("SELECT 1 FROM watch_hits WHERE hit_id=?", [hit_id]).fetchone():
-            continue
-        sid, rdate, amt = details.get(record_id, (None, None, None))
+    wid = watch["watch_id"]
+    before = con.execute("SELECT COUNT(*) FROM watch_hits WHERE watch_id = ?", [wid]).fetchone()[0]
+    tmp = "wscan_" + uuid.uuid4().hex
+    try:
+        con.execute(f"CREATE TEMP TABLE {tmp} (entity_norm VARCHAR)")
+        con.executemany(f"INSERT INTO {tmp} VALUES (?)", [[n] for n in matched_norms])
+        # hit_id stays sha256(f"{watch_id}|{record_id}").hexdigest()[:24] —
+        # the SQL hash is byte-identical to the Python one. ROW_NUMBER keeps
+        # exactly one row per record (a record can mention several matching
+        # norms): that makes matched_entity deterministic and guarantees the
+        # inserted keys are unique before the conflict check sees them.
+        since_sql = " AND r.capture_date >= ?" if since else ""
         con.execute(
-            "INSERT INTO watch_hits (hit_id, watch_id, record_id, source_id, matched_entity, record_date, amount) "
-            "VALUES (?,?,?,?,?,?,?)",
-            [hit_id, watch["watch_id"], record_id, sid, entity_raw, rdate, amt],
+            f"""
+            INSERT INTO watch_hits
+                (hit_id, watch_id, record_id, source_id, matched_entity, record_date, amount)
+            SELECT hit_id, watch_id, record_id, source_id, matched_entity, record_date, amount
+            FROM (
+                SELECT substr(sha256(? || '|' || em.record_id), 1, 24) AS hit_id,
+                       ? AS watch_id, em.record_id,
+                       r.source_id AS source_id,
+                       COALESCE(em.entity_raw, em.entity_norm) AS matched_entity,
+                       r.record_date, r.amount,
+                       ROW_NUMBER() OVER (PARTITION BY em.record_id ORDER BY em.entity_raw) AS rn
+                FROM entity_mentions em
+                JOIN records r ON r.record_id = em.record_id
+                WHERE em.entity_norm IN (SELECT entity_norm FROM {tmp}){since_sql}
+            )
+            WHERE rn = 1
+            ON CONFLICT (hit_id) DO NOTHING
+            """,
+            [wid, wid] + ([since] if since else []),
         )
-        new += 1
-    return new
+    finally:
+        con.execute(f"DROP TABLE IF EXISTS {tmp}")
+    after = con.execute("SELECT COUNT(*) FROM watch_hits WHERE watch_id = ?", [wid]).fetchone()[0]
+    return after - before
 
 
 def scan_all(con: duckdb.DuckDBPyConnection, since: str | None = None) -> dict:
