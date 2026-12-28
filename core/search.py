@@ -45,10 +45,14 @@ def entity_candidates(
     conds: list[str] = []
     params: list = []
     for n in names:
+        # a levenshtein <= 2 match is always within 2 characters of length —
+        # the abs(length() - length()) guard lets the engine reject most rows
+        # before the edit-distance math
         conds.append(
-            "(entity_norm = ? OR entity_norm ILIKE ? OR levenshtein(entity_norm, ?) <= 2)"
+            "(entity_norm = ? OR entity_norm ILIKE ? "
+            "OR (abs(length(entity_norm) - length(?)) <= 2 AND levenshtein(entity_norm, ?) <= 2))"
         )
-        params += [n, f"%{n}%", n]
+        params += [n, f"%{n}%", n, n]
     if not conds:
         return []
     table = "entity_norms"
@@ -103,9 +107,10 @@ def build_search(
                 continue
             ent_conds.append(
                 f"EXISTS (SELECT 1 FROM entity_mentions em "
-                f"WHERE em.record_id = {alias}.record_id AND (em.entity_norm = ? OR em.entity_norm ILIKE ? OR levenshtein(em.entity_norm, ?) <= 2))"
+                f"WHERE em.record_id = {alias}.record_id AND (em.entity_norm = ? OR em.entity_norm ILIKE ? "
+                f"OR (abs(length(em.entity_norm) - length(?)) <= 2 AND levenshtein(em.entity_norm, ?) <= 2)))"
             )
-            params += [n, f"%{n}%", n]
+            params += [n, f"%{n}%", n, n]
         if ent_conds:
             where.append("(" + " OR ".join(ent_conds) + ")")
     dt_from = dsl.get("date_from")
