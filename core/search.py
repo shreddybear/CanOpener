@@ -174,24 +174,33 @@ def record_ids(con: duckdb.DuckDBPyConnection, dsl: dict) -> tuple[str, list]:
 def _entities_for(con: duckdb.DuckDBPyConnection, record_ids: list) -> dict:
     """Entity chips (max 8 per record) for a set of record ids, one batched
     query. The per-row correlated version costs ~1.7s for a 100-row page on
-    a 34M-row mentions table; this takes ~0.07s."""
+    a 34M-row mentions table; this takes ~0.07s. The ids ride in a temp
+    table (up to 200k for /api/export — a quoted IN list is the bottleneck)."""
     if not record_ids:
         return {}
-    quoted = ",".join("'" + str(r).replace("'", "''") + "'" for r in record_ids)
-    rows = con.execute(
-        f"""
-        SELECT record_id, string_agg(chip, ', ')
-        FROM (
-            SELECT record_id,
-                   entity_raw || ' [' || COALESCE(role, '') || ']' AS chip,
-                   ROW_NUMBER() OVER (PARTITION BY record_id ORDER BY entity_raw) AS rn
-            FROM entity_mentions
-            WHERE record_id IN ({quoted})
+    tmp = "echips_" + uuid.uuid4().hex
+    try:
+        con.execute(f"CREATE TEMP TABLE {tmp} (record_id VARCHAR)")
+        con.execute(
+            f"INSERT INTO {tmp} SELECT unnest(?::VARCHAR[])",
+            [[str(r) for r in record_ids]],
         )
-        WHERE rn <= 8
-        GROUP BY record_id
-        """
-    ).fetchall()
+        rows = con.execute(
+            f"""
+            SELECT record_id, string_agg(chip, ', ' ORDER BY chip)
+            FROM (
+                SELECT m.record_id AS record_id,
+                       m.entity_raw || ' [' || COALESCE(m.role, '') || ']' AS chip,
+                       ROW_NUMBER() OVER (PARTITION BY m.record_id ORDER BY m.entity_raw) AS rn
+                FROM entity_mentions m
+                JOIN {tmp} t ON t.record_id = m.record_id
+            )
+            WHERE rn <= 8
+            GROUP BY record_id
+            """
+        ).fetchall()
+    finally:
+        con.execute(f"DROP TABLE IF EXISTS {tmp}")
     return {r[0]: r[1] for r in rows}
 
 
@@ -255,25 +264,24 @@ def run_search(con: duckdb.DuckDBPyConnection, dsl: dict, limit: int | None = No
         if not totals[0]:
             return {"totals": {"records": 0, "amount": 0.0}, "rows": []}
         orders = {
-            "date_desc": "record_date DESC NULLS LAST, record_id",
-            "date_asc": "record_date ASC NULLS LAST, record_id",
-            "amount_desc": "amount DESC NULLS LAST, record_id",
-            "amount_asc": "amount ASC NULLS LAST, record_id",
+            "date_desc": "t.record_date DESC NULLS LAST, t.record_id",
+            "date_asc": "t.record_date ASC NULLS LAST, t.record_id",
+            "amount_desc": "t.amount DESC NULLS LAST, t.record_id",
+            "amount_asc": "t.amount ASC NULLS LAST, t.record_id",
         }
         order_sql = orders.get(dsl.get("order") or "date_desc", orders["date_desc"])
-        page = [r[0] for r in con.execute(
-            f"SELECT record_id FROM {tmp} ORDER BY {order_sql} LIMIT ?", [lim]
-        ).fetchall()]
+        # one join instead of a quoted IN list of every page id: up to 200k
+        # ids for /api/export, and an inner join skips rows a purge removed
+        # between the match scan and this fetch instead of a KeyError
+        drows = con.execute(
+            f"SELECT {', '.join('r.' + c for c in _PAGE_COLS)} "
+            f"FROM {tmp} t JOIN records r ON r.record_id = t.record_id "
+            f"ORDER BY {order_sql} LIMIT ?",
+            [lim],
+        ).fetchall()
     finally:
         con.execute(f"DROP TABLE IF EXISTS {tmp}")
-    out: list[dict] = []
-    if page:
-        quoted = ",".join("'" + str(rid).replace("'", "''") + "'" for rid in page)
-        drows = con.execute(
-            f"SELECT {', '.join(_PAGE_COLS)} FROM records WHERE record_id IN ({quoted})"
-        ).fetchall()
-        by_id = {r[0]: dict(zip(_PAGE_COLS, r)) for r in drows}
-        out = [by_id[rid] for rid in page]
+    out = [dict(zip(_PAGE_COLS, r)) for r in drows]
     ents = _entities_for(con, [r["record_id"] for r in out])
     for r in out:
         r["entities"] = ents.get(r["record_id"])
