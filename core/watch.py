@@ -101,7 +101,8 @@ def scan_watch(con: duckdb.DuckDBPyConnection, watch: dict, since: str | None = 
     tmp = "wscan_" + uuid.uuid4().hex
     try:
         con.execute(f"CREATE TEMP TABLE {tmp} (entity_norm VARCHAR)")
-        con.executemany(f"INSERT INTO {tmp} VALUES (?)", [[n] for n in matched_norms])
+        # one round trip instead of one INSERT per name
+        con.execute(f"INSERT INTO {tmp} SELECT unnest(?::VARCHAR[])", [matched_norms])
         # hit_id stays sha256(f"{watch_id}|{record_id}").hexdigest()[:24] —
         # the SQL hash is byte-identical to the Python one. ROW_NUMBER keeps
         # exactly one row per record (a record can mention several matching
