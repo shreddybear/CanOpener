@@ -117,7 +117,7 @@ def _e(extra) -> dict:
 
 
 def _sent(parts: list) -> str:
-    s = " ".join(p for p in parts if p)
+    s = " ".join(str(p) for p in parts if p)
     return s + "." if s and not s.endswith((".", "?", "!")) else s
 
 
@@ -216,9 +216,9 @@ class DeterministicProvider(NarrativeProvider):
         party = _first(mentions, "party") or str(e.get("party") or "")
         amount = _money(rec.get("amount"))
         noncash = _money(e.get("non_monetary_amount"))
-        where = ", ".join(x for x in [e.get("contributor_type"),
-                                      e.get("contributor_city"),
-                                      e.get("contributor_province")] if x)
+        where = ", ".join(str(x) for x in [e.get("contributor_type"),
+                                           e.get("contributor_city"),
+                                           e.get("contributor_province")] if x)
         lead = _sent([
             who or "A contributor",
             f"({where})" if where else "",
@@ -251,8 +251,8 @@ class DeterministicProvider(NarrativeProvider):
             lead=lead,
             facts=_f(DATE=_date(rec.get("record_date")),
                      RECIPIENT_TYPE=e.get("recipient_type"),
-                     AGREEMENT=" ".join(x for x in [e.get("agreement_type"),
-                                                    f"no. {e['agreement_number']}" if e.get("agreement_number") else ""]),
+                      AGREEMENT=" ".join(str(x) for x in [e.get("agreement_type"),
+                                                          f"no. {e['agreement_number']}" if e.get("agreement_number") else ""] if x),
                      AGREEMENT_END=_date(e.get("agreement_end_date")),
                      COUNTRY=e.get("recipient_country")),
         )
@@ -337,8 +337,8 @@ class DeterministicProvider(NarrativeProvider):
             f"sitting {e['sitting']}" if e.get("sitting") else "",
         ])
         return Narrative(lead=lead, facts=_f(DATE=_date(rec.get("record_date")),
-                                             PARLIAMENT=" ".join(x for x in [e.get("parliament"),
-                                                                             e.get("session")] if x)))
+                                             PARLIAMENT=" ".join(str(x) for x in [e.get("parliament"),
+                                                                                  e.get("session")] if x)))
 
     def _t_bills(self, rec, mentions):
         e = _e(rec.get("extra"))
