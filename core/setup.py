@@ -564,24 +564,29 @@ def fetch_lobbying(dest: pathlib.Path, print=print) -> pathlib.Path:
             break
     if not url:
         raise RuntimeError("lobbying MC&R resource not found")
-    urls = [url]
-    if "lobbycanada.gc.ca" in url:
-        wb = _wayback(url)
-        if wb:
-            urls.append(wb)
-    print(f"  lobbying: downloading ({urls[0][:70]}…)")
-    last_err = None
-    for u in urls:
-        try:
-            _get_to_file(u, dest / "mcr.zip", timeout=3600, expect_zip=True)
-            import zipfile
 
-            with zipfile.ZipFile(dest / "mcr.zip") as z:
-                z.extractall(dest)
-            return dest
-        except Exception as e:
-            last_err = e
-    raise last_err
+    def attempt(u: str) -> None:
+        _get_to_file(u, dest / "mcr.zip", timeout=3600, expect_zip=True)
+        import zipfile
+
+        with zipfile.ZipFile(dest / "mcr.zip") as z:
+            z.extractall(dest)
+
+    print(f"  lobbying: downloading ({url[:70]}…)")
+    try:
+        attempt(url)
+        return dest
+    except Exception as e:
+        # the archived copy is a fallback — looking it up before the live
+        # attempt is a wasted round trip when the live host answers
+        if "lobbycanada.gc.ca" not in url:
+            raise
+        wb = _wayback(url)
+        if not wb:
+            raise
+        print(f"  lobbying: live host failed ({type(e).__name__}); using the latest archived copy")
+        attempt(wb)
+        return dest
 
 
 def fetch_lobbying_reg(dest: pathlib.Path, print=print) -> pathlib.Path:
@@ -589,23 +594,27 @@ def fetch_lobbying_reg(dest: pathlib.Path, print=print) -> pathlib.Path:
     if _cached(dest / "Registration_PrimaryExport.csv", 1_000_000, "lobbying_reg", print):
         return dest
     url = "https://lobbycanada.gc.ca/media/zwcjycef/registrations_enregistrements_ocl_cal.zip"
-    urls = [url]
-    wb = _wayback(url)
-    if wb:
-        urls.append(wb)
-    print(f"  lobbying_reg: downloading ({urls[0][:70]}…)")
-    last_err = None
-    for u in urls:
-        try:
-            _get_to_file(u, dest / "registrations.zip", timeout=1800, expect_zip=True)
-            import zipfile
 
-            with zipfile.ZipFile(dest / "registrations.zip") as z:
-                z.extractall(dest)
-            return dest
-        except Exception as e:
-            last_err = e
-    raise last_err
+    def attempt(u: str) -> None:
+        _get_to_file(u, dest / "registrations.zip", timeout=1800, expect_zip=True)
+        import zipfile
+
+        with zipfile.ZipFile(dest / "registrations.zip") as z:
+            z.extractall(dest)
+
+    print(f"  lobbying_reg: downloading ({url[:70]}…)")
+    try:
+        attempt(url)
+        return dest
+    except Exception as e:
+        # the archived copy is a fallback — only asked for when the live
+        # host actually fails
+        wb = _wayback(url)
+        if not wb:
+            raise
+        print(f"  lobbying_reg: live host failed ({type(e).__name__}); using the latest archived copy")
+        attempt(wb)
+        return dest
 
 
 def _ckan_resource_url(dataset_id: str, name_prefix: str) -> str | None:
@@ -835,20 +844,32 @@ def fetch_committee_meetings(dest: pathlib.Path, print=print) -> pathlib.Path:
     dest.mkdir(parents=True, exist_ok=True)
     start = dt.date(2025, 11, 1)
     end = dt.date.today()
-    got = skipped = failed = 0
+    got = cached = empty = failed = 0
     d = start
     while d <= end:
         iso = d.isoformat()
         out = dest / (iso + ".html")
-        if out.exists() and out.stat().st_size > 200:
-            skipped += 1
-            d += dt.timedelta(days=1)
-            continue
+        if out.exists():
+            if out.stat().st_size > 200:
+                cached += 1
+                d += dt.timedelta(days=1)
+                continue
+            if out.stat().st_size == 0:
+                # zero-byte marker: a day confirmed empty by an earlier run
+                empty += 1
+                d += dt.timedelta(days=1)
+                continue
+            # smaller than a real page: leftover of a failed fetch, refetch
         try:
             data = _get(f"https://www.ourcommons.ca/Committees/en/FilteredMeetings?meetingDate={iso}", timeout=60)
             if b"no-meetings" not in data[:500]:
                 _save(data, out)
                 got += 1
+            else:
+                # zero-byte marker: reruns skip empty days instead of
+                # refetching them
+                _save(b"", out)
+                empty += 1
         except Exception as e:
             if getattr(e, "code", None) in (403, 429):
                 time.sleep(45)
@@ -856,13 +877,13 @@ def fetch_committee_meetings(dest: pathlib.Path, print=print) -> pathlib.Path:
             else:
                 time.sleep(3)
                 failed += 1
-        if (got + skipped + failed) % 25 == 0:
-            print(f"  committee_meetings: {d} (got={got} empty={skipped} fail={failed})")
+        if (got + cached + empty + failed) % 25 == 0:
+            print(f"  committee_meetings: {d} (got={got} cached={cached} empty={empty} fail={failed})")
         time.sleep(0.75)
         d += dt.timedelta(days=1)
-    if got + skipped == 0:
+    if got + cached + empty == 0:
         raise RuntimeError("committee_meetings: nothing fetched")
-    print(f"  committee_meetings: got={got} empty={skipped} fail={failed}")
+    print(f"  committee_meetings: got={got} cached={cached} empty={empty} fail={failed}")
     return dest
 
 
@@ -901,30 +922,38 @@ def _hansard_fetch_session(sess: str, dest: pathlib.Path, print=print) -> int:
         mm = re.search(r"HAN(\d+)-E\.XML$", orig)
         if mm and "/Debates/" in orig:
             sittings[int(mm.group(1))] = ts
-    got = 0
-    for n in sorted(sittings):
+    def have(n: int) -> bool:
+        p = dest / f"{sess}_HAN{n}-E.XML"
+        return p.exists() and p.stat().st_size > 1000
+
+    cached = sum(1 for n in sittings if have(n))
+    missing = [n for n in sorted(sittings) if not have(n)]
+
+    def grab(n: int) -> bool:
         path = dest / f"{sess}_HAN{n}-E.XML"
-        if path.exists() and path.stat().st_size > 1000:
-            got += 1
-            continue
-        ts = sittings[n]
-        url = f"http://web.archive.org/web/{ts}id_/www.ourcommons.ca/Content/House/{sess}/Debates/HAN{n}-E.XML"
-        try:
-            data = _get(url, timeout=300)
-        except Exception:
-            time.sleep(6)
+        url = f"http://web.archive.org/web/{sittings[n]}id_/www.ourcommons.ca/Content/House/{sess}/Debates/HAN{n}-E.XML"
+        for i in range(3):
             try:
                 data = _get(url, timeout=300)
-            except Exception:
-                print(f"  hansard {sess} sitting {n}: failed, skipped")
-                continue
-        if b"<?xml" in data[:64]:
-            _save(data, path)
-            got += 1
-            if got % 50 == 0:
-                print(f"  hansard {sess}: {got}/{len(sittings)} sittings")
-        time.sleep(0.4)
-    return got
+                if b"<?xml" in data[:64]:
+                    _save(data, path)
+                    return True
+                return False  # not XML: a retry cannot change that
+            except Exception as e:
+                # the archive rate-limits under load — back off hard on a
+                # 429, moderately on everything else
+                time.sleep(30 * (i + 1) if getattr(e, "code", None) == 429 else 6 * (i + 1))
+        print(f"  hansard {sess} sitting {n}: failed, skipped")
+        return False
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    got = 0
+    for i, ok in enumerate(ThreadPoolExecutor(max_workers=4).map(grab, missing), 1):
+        got += 1 if ok else 0
+        if i % 50 == 0 or i == len(missing):
+            print(f"  hansard {sess}: {cached + got}/{len(sittings)} sittings")
+    return cached + got
 
 
 def fetch_hansard_all(dest: pathlib.Path, print=print) -> pathlib.Path:
@@ -990,9 +1019,9 @@ def fetch_committee_evidence(dest: pathlib.Path, print=print) -> pathlib.Path:
             pairs.append((parts[0], parts[1]))
     if not pairs:
         raise RuntimeError("committee_evidence: no archived documents found")
-    got = skipped = failed = 0
-    t0 = time.time()
-    for i, (ts, orig) in enumerate(pairs, 1):
+    skipped = 0
+    todo: list[tuple[str, pathlib.Path]] = []
+    for ts, orig in pairs:
         m = re.search(r"/Content/Committee/(\d{3})/([A-Z0-9]+)/Evidence/(EV\d+)/([^/]+)$", orig)
         if not m:
             skipped += 1
@@ -1002,25 +1031,35 @@ def fetch_committee_evidence(dest: pathlib.Path, print=print) -> pathlib.Path:
         if path.exists() and path.stat().st_size > 500:
             skipped += 1
             continue
-        url = f"http://web.archive.org/web/{ts}id_/{orig}"
-        ok = False
-        for _ in range(3):
+        todo.append((f"http://web.archive.org/web/{ts}id_/{orig}", path))
+
+    def grab(item: tuple[str, pathlib.Path]) -> bool:
+        url, path = item
+        for i in range(3):
             try:
                 data = _get(url, timeout=300)
                 if len(data) > 500:
                     _save(data, path)
-                    ok = True
-                    break
-            except Exception:
-                time.sleep(6)
+                    return True
+                return False  # too small: a retry cannot change that
+            except Exception as e:
+                # the archive rate-limits under load — back off hard on a
+                # 429, moderately on everything else
+                time.sleep(30 * (i + 1) if getattr(e, "code", None) == 429 else 6 * (i + 1))
+        print(f"  committee_evidence {url}: failed")
+        return False
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    got = failed = 0
+    t0 = time.time()
+    for i, ok in enumerate(ThreadPoolExecutor(max_workers=4).map(grab, todo), 1):
         if ok:
             got += 1
         else:
             failed += 1
-            print(f"  committee_evidence {orig}: failed")
         if i % 100 == 0:
-            print(f"  committee_evidence: {i}/{len(pairs)} got={got} skip={skipped} fail={failed} ({time.time()-t0:.0f}s)")
-        time.sleep(0.2)
+            print(f"  committee_evidence: {i}/{len(todo)} got={got} skip={skipped} fail={failed} ({time.time()-t0:.0f}s)")
     if got + skipped == 0:
         raise RuntimeError("committee_evidence: nothing fetched")
     print(f"  committee_evidence: got={got} skip={skipped} fail={failed}")
