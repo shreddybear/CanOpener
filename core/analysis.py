@@ -59,10 +59,6 @@ def _limit_rows(year_min: int = 2004, year_max: int = 2030) -> list[tuple[int, f
              for y in range(_LIMITS_BASE_YEAR, year_max + 1)]
     return rows
 
-# every donor role worth reporting: individuals + organizations
-DONOR_ROLES = ("contributor", "contributor_organization")
-
-
 def lobbyist_donor_xref(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list[dict]:
     """Entities that are both an election contributor and a lobbyist/client."""
     rows = con.execute(

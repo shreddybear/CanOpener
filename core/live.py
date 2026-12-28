@@ -198,7 +198,6 @@ def _parse_cards(section: str, html: str) -> list[dict]:
         if section == "grants" and "Agreement" in _generic_kv(content):
             title = _generic_kv(content)["Agreement"]
         fields = _generic_kv(content)
-        blob = " ".join([title, *fields.values()])
         amount = _money(content)
         date = _iso_date(content)
 
@@ -208,8 +207,6 @@ def _parse_cards(section: str, html: str) -> list[dict]:
                 value = _strip(value)
                 if label and value:
                     fields[label] = value
-            if "Reference No" in fields:
-                fields["Reference No"] = fields["Reference No"]
             date = _iso_date(" ".join([title, *fields.values()]))
             if not date:
                 dm = re.search(r"([A-Z][a-z]{2,8}) (\d{1,2}), (\d{4})", content)
@@ -222,7 +219,6 @@ def _parse_cards(section: str, html: str) -> list[dict]:
             m = re.search(r"([A-Z][a-z]{2,8}) (\d{4})", content)
             if m and m.group(1) in MONTHS:
                 date = f"{m.group(2)}-{MONTHS[m.group(1)]:02d}-01"
-            blob = " ".join([title, *fields.values()])
         elif section == "contracts":
             # the card is split at the supplier link, so its first <h3> is the
             # supplier; "Organization" is the government institution the

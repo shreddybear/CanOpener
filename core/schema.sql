@@ -38,15 +38,6 @@ CREATE TABLE IF NOT EXISTS entity_mentions (
     role VARCHAR
 );
 
-CREATE TABLE IF NOT EXISTS entities (
-    entity_id VARCHAR PRIMARY KEY,
-    canonical_name VARCHAR,
-    entity_norm VARCHAR,
-    entity_type VARCHAR,
-    aliases VARCHAR,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT now()
-);
-
 CREATE TABLE IF NOT EXISTS merge_events (
     merge_id VARCHAR PRIMARY KEY,
     target_entity VARCHAR NOT NULL,

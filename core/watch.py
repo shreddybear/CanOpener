@@ -173,7 +173,3 @@ def recent_hits(con: duckdb.DuckDBPyConnection, limit: int = 50) -> list[dict]:
         }
         for r in rows
     ]
-
-
-def mark_notified(con: duckdb.DuckDBPyConnection, hit_id: str) -> None:
-    con.execute("UPDATE watch_hits SET notified=TRUE WHERE hit_id=?", [hit_id])

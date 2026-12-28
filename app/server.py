@@ -326,6 +326,11 @@ def create_app(db_path: str) -> Flask:
     except Exception:
         pass
     try:
+        # D2: the entities table was never written to or read from
+        con.execute("DROP TABLE IF EXISTS entities")
+    except Exception:
+        pass
+    try:
         con.execute("CREATE TABLE IF NOT EXISTS record_keeps (record_id VARCHAR PRIMARY KEY, kept_at TIMESTAMP WITH TIME ZONE DEFAULT now())")
     except Exception:
         pass
