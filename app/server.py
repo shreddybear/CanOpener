@@ -374,8 +374,10 @@ def create_app(db_path: str) -> Flask:
         n = dbmod.migrate_briefing_rekey(con)
         if n:
             print(f"[migration] briefing_notes: rekeyed {n} note ids to stable content keys", flush=True)
-    except Exception:
-        pass
+    except Exception as e:
+        # a failed rekey must be visible, not swallowed: the database would
+        # otherwise keep its old ids silently
+        print(f"[migration] briefing_notes rekey failed: {type(e).__name__}: {e}", flush=True)
     # R2-01: keep this connection open for the life of the process (see
     # _ANCHOR). Closing it here is what used to leave the file unheld between
     # requests.

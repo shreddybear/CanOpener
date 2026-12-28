@@ -46,7 +46,12 @@ def insert_records(con: duckdb.DuckDBPyConnection, rows: list[tuple]) -> None:
             """
         )
     finally:
-        con.unregister(name)
+        # cleanup must not raise: a failed INSERT leaves the transaction
+        # aborted, and an unregister error here would mask the real one
+        try:
+            con.unregister(name)
+        except Exception:
+            pass
 
 
 def insert_mentions(con: duckdb.DuckDBPyConnection, rows: list[tuple]) -> None:
@@ -63,7 +68,10 @@ def insert_mentions(con: duckdb.DuckDBPyConnection, rows: list[tuple]) -> None:
             f"SELECT record_id, entity_norm, entity_raw, entity_type, role FROM {name}"
         )
     finally:
-        con.unregister(name)
+        try:
+            con.unregister(name)
+        except Exception:
+            pass
 
 
 def make_record_id(source_id: str, source_ref: str, part: str = "") -> str:

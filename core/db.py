@@ -121,24 +121,37 @@ def add_entity_norms(con: duckdb.DuckDBPyConnection, norms: list[str]) -> None:
             )
 
 
-def _bn_new_rid_expr() -> str:
+def _bn_map_sql() -> str:
     # must match the key the briefing_notes connector builds:
     # "briefing_notes|{ref}|{title}|{date}|{addressee}|{sector}|{owner_org}"
+    # plus the connector's per-key duplicate counter — the first occurrence
+    # of a key keeps it, later identical rows get |2, |3 (file order in the
+    # connector; ROW_NUMBER over the old id keeps this map deterministic,
+    # and which duplicate gets |2 does not matter, their content is the same)
     return (
-        "'rec-' || substr(sha256("
+        "WITH keyed AS ("
+        " SELECT record_id AS old_rid, "
         "'briefing_notes|' || COALESCE(source_ref, '') || '|' || title || '|' || "
-        "COALESCE(record_date::VARCHAR, '') || '|' || COALESCE(extra::JSON->>'addressee', '') || '|' || "
-        "COALESCE(extra::JSON->>'originating_sector', '') || '|' || COALESCE(extra::JSON->>'owner_org', '')), 1, 24)"
+        "COALESCE(record_date::VARCHAR, '') || '|' || "
+        "COALESCE(extra::JSON->>'addressee', '') || '|' || "
+        "COALESCE(extra::JSON->>'originating_sector', '') || '|' || "
+        "COALESCE(extra::JSON->>'owner_org', '') AS base_key"
+        " FROM records WHERE source_id = 'briefing_notes'"
+        "), numbered AS ("
+        " SELECT old_rid, base_key,"
+        "        ROW_NUMBER() OVER (PARTITION BY base_key ORDER BY old_rid) AS n"
+        " FROM keyed"
+        ")"
+        "SELECT old_rid,"
+        " 'rec-' || substr(sha256(CASE WHEN n = 1 THEN base_key"
+        "        ELSE base_key || '|' || n END), 1, 24) AS new_rid"
+        " FROM numbered"
     )
 
 
 def _bn_rekey_count(con: duckdb.DuckDBPyConnection) -> int:
     """How many briefing note ids differ from their stable content id."""
-    con.execute(
-        "CREATE TEMP TABLE _bn_map AS "
-        "SELECT record_id AS old_rid, " + _bn_new_rid_expr() + " AS new_rid "
-        "FROM records WHERE source_id = 'briefing_notes'"
-    )
+    con.execute("CREATE TEMP TABLE _bn_map AS " + _bn_map_sql())
     try:
         return con.execute(
             "SELECT COUNT(*) FROM records r JOIN _bn_map x ON r.record_id = x.old_rid "
@@ -159,16 +172,14 @@ def migrate_briefing_rekey(con: duckdb.DuckDBPyConnection) -> int:
     row-index scheme to the stable content scheme, carrying every reference
     (groups, watch hits, keep flags, purge marks, mentions) across.
 
-    Returns the number of ids changed (0 when already migrated). Refuses to
-    run rather than merge distinct notes if the content key is not unique.
-    Idempotent. The UPDATE over records (a primary-key change) is the slow
-    part — a tens-of-seconds one-time cost on a large database.
+    Identical notes (one content key) rekey to distinct ids: the first
+    keeps the base key, the later ones get |2, |3 — same counter as the
+    connector, so the map never collides. Returns the number of ids
+    changed (0 when already migrated). Idempotent. The UPDATE over
+    records (a primary-key change) is the slow part — a tens-of-seconds
+    one-time cost on a large database.
     """
-    con.execute(
-        "CREATE TEMP TABLE _bn_map AS "
-        "SELECT record_id AS old_rid, " + _bn_new_rid_expr() + " AS new_rid "
-        "FROM records WHERE source_id = 'briefing_notes'"
-    )
+    con.execute("CREATE TEMP TABLE _bn_map AS " + _bn_map_sql())
     try:
         n_need = con.execute(
             "SELECT COUNT(*) FROM records r JOIN _bn_map x ON r.record_id = x.old_rid "
@@ -176,11 +187,6 @@ def migrate_briefing_rekey(con: duckdb.DuckDBPyConnection) -> int:
         ).fetchone()[0]
         if not n_need:
             return 0
-        n_dup = con.execute(
-            "SELECT COUNT(*) FROM (SELECT new_rid FROM _bn_map GROUP BY new_rid HAVING COUNT(*) > 1)"
-        ).fetchone()[0]
-        if n_dup:
-            raise RuntimeError(f"briefing_notes rekey: {n_dup} content collisions — refusing to merge")
         con.execute("BEGIN TRANSACTION")
         try:
             for t in ("entity_mentions", "group_members", "watch_hits", "record_keeps", "purge_marks"):

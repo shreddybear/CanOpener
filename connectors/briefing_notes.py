@@ -61,6 +61,7 @@ class BriefingNotesConnector(ConnectorBase):
         url = f"{OGC_HOST}/data/en/dataset/ee9bd7e8-90a5-45db-9287-85c8cf3589b6"
         rows = []
         ents = []
+        key_count: dict = {}
         for row in df.itertuples(index=False):
             g = row._asdict() if hasattr(row, "_asdict") else {}
             def pick(*names):
@@ -84,8 +85,13 @@ class BriefingNotesConnector(ConnectorBase):
             # position — the row index used to be in the key, so any
             # re-ingest that reordered the file re-keyed every note and
             # orphaned the groups / watch hits / keep flags pointing at the
-            # old ids
-            key = "briefing_notes|" + "|".join([ref, stored_title, rdate or "", addressee, sector, org])
+            # old ids. Two identical notes share one content key, so a
+            # per-key counter gives the later rows |2, |3 in file order
+            # (first occurrence keeps today's key; existing ids unchanged)
+            base_key = "briefing_notes|" + "|".join([ref, stored_title, rdate or "", addressee, sector, org])
+            n = key_count.get(base_key, 0) + 1
+            key_count[base_key] = n
+            key = base_key if n == 1 else f"{base_key}|{n}"
             rid = "rec-" + hashlib.sha256(key.encode()).hexdigest()[:24]
             extra = {
                 "title_fr": pick("title_fr", "Title FR"),
