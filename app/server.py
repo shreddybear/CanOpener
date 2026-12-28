@@ -268,6 +268,13 @@ def create_app(db_path: str) -> Flask:
     except Exception:
         pass
     try:
+        # S7: these ART indexes cost ~4x on bulk inserts (measured) and the
+        # queries they were for run the same without them
+        con.execute("DROP INDEX IF EXISTS idx_records_date")
+        con.execute("DROP INDEX IF EXISTS idx_records_source")
+    except Exception:
+        pass
+    try:
         con.execute("CREATE TABLE IF NOT EXISTS record_keeps (record_id VARCHAR PRIMARY KEY, kept_at TIMESTAMP WITH TIME ZONE DEFAULT now())")
     except Exception:
         pass
