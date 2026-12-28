@@ -149,6 +149,23 @@ def build_search(
     return where_sql, params, lim
 
 
+def record_ids(con: duckdb.DuckDBPyConnection, dsl: dict) -> tuple[str, list]:
+    """(where_sql, params) matching a search DSL over ALL records — no limit,
+    no display columns. Batch jobs (scheduled searches) insert straight from
+    this so a large match set never has to fit in Python memory. The saved
+    DSL's own limit, if any, is ignored: a scheduled run covers every match."""
+    d = dict(dsl)
+    ent = d.get("entity")
+    if ent:
+        names = [n for n in (_norm(e) for e in ent.split(",")) if n]
+        d["entity_cands"] = entity_candidates(con, names) if names else []
+        d["entity"] = None
+        if not d["entity_cands"]:
+            return "1=0", []
+    where_sql, params, _ = build_search(d, alias="r")
+    return where_sql, params
+
+
 def _entities_for(con: duckdb.DuckDBPyConnection, record_ids: list) -> dict:
     """Entity chips (max 8 per record) for a set of record ids, one batched
     query. The per-row correlated version costs ~1.7s for a 100-row page on

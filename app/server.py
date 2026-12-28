@@ -161,9 +161,11 @@ def _run_due_searches(db_path: str) -> None:
         ).fetchall()
         for sid, name, dsl, sched in due:
             d = json.loads(dsl) if dsl else {}
-            res = search.run_search(con, d, limit=5000)
-            ids = [r["record_id"] for r in res["rows"]]
-            if not ids:
+            where_sql, params = search.record_ids(con, d)
+            n = con.execute(
+                f"SELECT COUNT(*) FROM records r WHERE {where_sql}", params
+            ).fetchone()[0]
+            if not n:
                 con.execute("UPDATE saved_searches SET last_run_at = now() WHERE search_id = ?", [sid])
                 continue
             import uuid
@@ -174,15 +176,13 @@ def _run_due_searches(db_path: str) -> None:
                 "INSERT INTO groups (group_id, name, definition, is_preset) VALUES (?,?,?,FALSE)",
                 [gid, f"{name} — scheduled {day}", json.dumps(d)],
             )
-            for i in range(0, len(ids), 500):
-                chunk = ids[i:i + 500]
-                in_list = ",".join("'" + i.replace("'", "") + "'" for i in chunk)
-                con.execute(
-                    f"INSERT INTO group_members (group_id, record_id) SELECT ?, record_id FROM records WHERE record_id IN ({in_list})",
-                    [gid],
-                )
+            con.execute(
+                f"INSERT INTO group_members (group_id, record_id) "
+                f"SELECT ?, r.record_id FROM records r WHERE {where_sql}",
+                [gid] + list(params),
+            )
             con.execute("UPDATE saved_searches SET last_run_at = now() WHERE search_id = ?", [sid])
-            print(f"[scheduler] ran '{name}' ({sched}) — group of {len(ids)} records", flush=True)
+            print(f"[scheduler] ran '{name}' ({sched}) — group of {n} records", flush=True)
     except Exception as e:
         print(f"[scheduler] {type(e).__name__}: {e}", flush=True)
     finally:
