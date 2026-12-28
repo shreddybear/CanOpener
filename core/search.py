@@ -242,10 +242,11 @@ def run_search(con: duckdb.DuckDBPyConnection, dsl: dict, limit: int | None = No
     # (group creation, scheduled searches), and a fixed name would race.
     tmp = "cmatch_" + uuid.uuid4().hex
     try:
+        # only what the totals and the ordering need — materializing every
+        # display column of a large match set is what made the scan slow
         con.execute(
             f"CREATE TEMP TABLE {tmp} AS "
-            f"SELECT r.{', '.join(_PAGE_COLS)} "
-            f"FROM records r WHERE {where_sql}",
+            f"SELECT r.record_id, r.record_date, r.amount FROM records r WHERE {where_sql}",
             params,
         )
         totals = con.execute(
@@ -260,14 +261,19 @@ def run_search(con: duckdb.DuckDBPyConnection, dsl: dict, limit: int | None = No
             "amount_asc": "amount ASC NULLS LAST, record_id",
         }
         order_sql = orders.get(dsl.get("order") or "date_desc", orders["date_desc"])
-        rows = con.execute(
-            f"SELECT {', '.join('m.' + c for c in _PAGE_COLS)} FROM {tmp} m "
-            f"ORDER BY {order_sql} LIMIT ?",
-            [lim],
-        ).fetchall()
+        page = [r[0] for r in con.execute(
+            f"SELECT record_id FROM {tmp} ORDER BY {order_sql} LIMIT ?", [lim]
+        ).fetchall()]
     finally:
         con.execute(f"DROP TABLE IF EXISTS {tmp}")
-    out = [dict(zip(_PAGE_COLS, r)) for r in rows]
+    out: list[dict] = []
+    if page:
+        quoted = ",".join("'" + str(rid).replace("'", "''") + "'" for rid in page)
+        drows = con.execute(
+            f"SELECT {', '.join(_PAGE_COLS)} FROM records WHERE record_id IN ({quoted})"
+        ).fetchall()
+        by_id = {r[0]: dict(zip(_PAGE_COLS, r)) for r in drows}
+        out = [by_id[rid] for rid in page]
     ents = _entities_for(con, [r["record_id"] for r in out])
     for r in out:
         r["entities"] = ents.get(r["record_id"])
