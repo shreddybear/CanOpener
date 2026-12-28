@@ -744,8 +744,12 @@ def create_app(db_path: str) -> Flask:
             f"""
             SELECT r.record_id, r.source_id, r.title, r.record_date, r.amount, r.currency,
                    r.capture_date, r.fetch_method, r.source_url,
-                   (SELECT string_agg(em2.entity_raw || ' [' || COALESCE(em2.role, '') || ']', ', ')
-                    FROM entity_mentions em2 WHERE em2.record_id = r.record_id LIMIT 8) AS entities
+                    (SELECT string_agg(chip, ', ' ORDER BY chip)
+                     FROM (SELECT em2.entity_raw || ' [' || COALESCE(em2.role, '') || ']' AS chip
+                           FROM entity_mentions em2
+                           WHERE em2.record_id = r.record_id
+                           ORDER BY em2.entity_raw
+                           LIMIT 8)) AS entities
             FROM records r
             WHERE EXISTS (SELECT 1 FROM entity_mentions em
                           WHERE em.record_id = r.record_id AND em.entity_norm IN ({ph}))
