@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 
 import duckdb
 
+from core.db import WRITE_LOCK
+
 SCOPE_RANK = {"entity": 5, "search": 4, "group": 3, "source": 2, "global": 1}
 DEFAULT_GRACE_SECONDS = 24 * 3600
 RULES = ("keep_all", "years_from_record", "days_from_capture", "one_shot")
@@ -123,10 +125,11 @@ def add_policy(
     if scope == "entity":
         scope_ref = norm_name(scope_ref)
     pid = new_id("p")
-    con.execute(
-        "INSERT INTO policies (policy_id, scope, scope_ref, rule, value, armed) VALUES (?,?,?,?,?,?)",
-        [pid, scope, scope_ref, rule, value, armed],
-    )
+    with WRITE_LOCK:
+        con.execute(
+            "INSERT INTO policies (policy_id, scope, scope_ref, rule, value, armed) VALUES (?,?,?,?,?,?)",
+            [pid, scope, scope_ref, rule, value, armed],
+        )
     return pid
 
 
@@ -288,10 +291,14 @@ def has_keep_flag(con: duckdb.DuckDBPyConnection, record_id: str) -> bool:
 
 
 def seed_live_retention_policy(con: duckdb.DuckDBPyConnection, days: int = 30) -> str | None:
-    """Idempotent: ensure a global armed one-shot policy exists for live (on_demand) fetches."""
-    row = con.execute(
-        "SELECT policy_id FROM policies WHERE scope='global' AND rule='one_shot'"
-    ).fetchone()
-    if row:
-        return row[0]
-    return add_policy(con, "global", "one_shot", value=days, scope_ref=None, armed=True)
+    """Idempotent: ensure a global armed one-shot policy exists for live (on_demand) fetches.
+
+    The check and the insert are one critical section: two parallel
+    live searches must not both see "no policy" and both insert one."""
+    with WRITE_LOCK:
+        row = con.execute(
+            "SELECT policy_id FROM policies WHERE scope='global' AND rule='one_shot'"
+        ).fetchone()
+        if row:
+            return row[0]
+        return add_policy(con, "global", "one_shot", value=days, scope_ref=None, armed=True)

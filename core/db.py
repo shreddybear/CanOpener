@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import os
 import pathlib
+import threading
 
 import duckdb
 
 DEFAULT_DB_REL = "data/canopener.duckdb"
+
+# R2-04: the one process-wide lock for database writes. Held only around
+# writes, never across a network fetch or a data install; reads take no
+# lock. Re-entrant, because a caller that already holds it invokes
+# another writer (api_live -> seed -> add_policy, api_live ->
+# add_entity_norms) and must not deadlock on itself while every other
+# thread stays excluded.
+WRITE_LOCK = threading.RLock()
 
 
 def db_path(explicit: str | None = None) -> pathlib.Path:
@@ -59,14 +68,15 @@ def sync_entity_norms(con: duckdb.DuckDBPyConnection) -> int:
     of the full mention table. Call after any path that inserts mentions
     (prebuilt piece, official fetch, live cache, update). Idempotent.
     """
-    _ensure_entity_norms(con)
-    con.execute(
-        "INSERT INTO entity_norms "
-        "SELECT DISTINCT entity_norm FROM entity_mentions "
-        "WHERE entity_norm IS NOT NULL "
-        "EXCEPT SELECT entity_norm FROM entity_norms"
-    )
-    return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
+    with WRITE_LOCK:
+        _ensure_entity_norms(con)
+        con.execute(
+            "INSERT INTO entity_norms "
+            "SELECT DISTINCT entity_norm FROM entity_mentions "
+            "WHERE entity_norm IS NOT NULL "
+            "EXCEPT SELECT entity_norm FROM entity_norms"
+        )
+        return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
 
 
 def sync_entity_norms_for_source(con: duckdb.DuckDBPyConnection, source_id: str) -> int:
@@ -75,19 +85,20 @@ def sync_entity_norms_for_source(con: duckdb.DuckDBPyConnection, source_id: str)
     The ingest/update paths call this so each one keeps entity_norms
     current without re-scanning the whole mention table. Idempotent.
     """
-    _ensure_entity_norms(con)
-    con.execute(
-        """
-        INSERT INTO entity_norms
-        SELECT DISTINCT m.entity_norm
-        FROM entity_mentions m
-        JOIN records r ON r.record_id = m.record_id
-        WHERE r.source_id = ? AND m.entity_norm IS NOT NULL
-        EXCEPT SELECT entity_norm FROM entity_norms
-        """,
-        [source_id],
-    )
-    return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
+    with WRITE_LOCK:
+        _ensure_entity_norms(con)
+        con.execute(
+            """
+            INSERT INTO entity_norms
+            SELECT DISTINCT m.entity_norm
+            FROM entity_mentions m
+            JOIN records r ON r.record_id = m.record_id
+            WHERE r.source_id = ? AND m.entity_norm IS NOT NULL
+            EXCEPT SELECT entity_norm FROM entity_norms
+            """,
+            [source_id],
+        )
+        return con.execute("SELECT COUNT(*) FROM entity_norms").fetchone()[0]
 
 
 def _ensure_entity_norms(con: duckdb.DuckDBPyConnection) -> None:
@@ -100,13 +111,14 @@ def add_entity_norms(con: duckdb.DuckDBPyConnection, norms: list[str]) -> None:
     re-scanning the mention table."""
     if not norms:
         return
-    _ensure_entity_norms(con)
-    for n in dict.fromkeys(norms):  # dedupe, keep order
-        con.execute(
-            "INSERT INTO entity_norms SELECT ? "
-            "WHERE NOT EXISTS (SELECT 1 FROM entity_norms WHERE entity_norm = ?)",
-            [n, n],
-        )
+    with WRITE_LOCK:
+        _ensure_entity_norms(con)
+        for n in dict.fromkeys(norms):  # dedupe, keep order
+            con.execute(
+                "INSERT INTO entity_norms SELECT ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM entity_norms WHERE entity_norm = ?)",
+                [n, n],
+            )
 
 
 def _bn_new_rid_expr() -> str:

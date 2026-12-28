@@ -569,67 +569,70 @@ def create_app(db_path: str) -> Flask:
             cards = live_mod.live_search(section, q)
         except Exception as e:
             return jsonify({"error": f"live fetch failed: {e}"}), 502
-        retention.seed_live_retention_policy(con)
-        rows_out = []
-        inserted = 0
-        new_norms: set = set()
-        started = con.execute("SELECT now()").fetchone()[0]
-        for c in cards:
-            rid = "live-" + section + "-" + hashlib.sha256(
-                (section + "|" + c["record_id"]).encode()
-            ).hexdigest()[:20]
-            exists = con.execute("SELECT 1 FROM records WHERE record_id = ?", [rid]).fetchone()
-            if not exists:
-                con.execute(
-                    """
-                    INSERT INTO records
-                    (record_id, source_id, source_ref, source_url, record_date, capture_date,
-                     fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-                    VALUES (?,?,?,?,?, now(), 'on_demand', ?, ?, ?, 'CAD', FALSE, ?)
-                    """,
-                    [
-                        rid,
-                        section,
-                        c["record_id"],
-                        c["url"],
-                        c["date"],
-                        hashlib.sha256((section + "|" + c["record_id"] + "|" + c["title"]).encode()).hexdigest(),
-                        c["title"] or "(untitled)",
-                        c["amount"],
-                        json.dumps(c["fields"]),
-                    ],
-                )
-                for norm, raw, role in live_mod.entities_for(section, c):
-                    new_norms.add(norm)
+        # one critical section per request: parallel live searches must not
+        # write the same records / norms / policies at the same time
+        with dbmod.WRITE_LOCK:
+            retention.seed_live_retention_policy(con)
+            rows_out = []
+            inserted = 0
+            new_norms: set = set()
+            started = con.execute("SELECT now()").fetchone()[0]
+            for c in cards:
+                rid = "live-" + section + "-" + hashlib.sha256(
+                    (section + "|" + c["record_id"]).encode()
+                ).hexdigest()[:20]
+                exists = con.execute("SELECT 1 FROM records WHERE record_id = ?", [rid]).fetchone()
+                if not exists:
                     con.execute(
-                        "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
-                        [rid, norm, raw, "org" if role in ("supplier", "institution", "recipient", "program", "corporation") else "person", role],
+                        """
+                        INSERT INTO records
+                        (record_id, source_id, source_ref, source_url, record_date, capture_date,
+                         fetch_method, content_hash, title, amount, currency, keep_flag, extra)
+                        VALUES (?,?,?,?,?, now(), 'on_demand', ?, ?, ?, 'CAD', FALSE, ?)
+                        """,
+                        [
+                            rid,
+                            section,
+                            c["record_id"],
+                            c["url"],
+                            c["date"],
+                            hashlib.sha256((section + "|" + c["record_id"] + "|" + c["title"]).encode()).hexdigest(),
+                            c["title"] or "(untitled)",
+                            c["amount"],
+                            json.dumps(c["fields"]),
+                        ],
                     )
-                inserted += 1
-            rows_out.append(
-                {
-                    "record_id": rid,
-                    "source_id": section,
-                    "title": c["title"],
-                    "record_date": c["date"],
-                    "amount": c["amount"],
-                    "currency": "CAD",
-                    "fetch_method": "on_demand",
-                    "source_url": c["url"],
-                    "entities": ", ".join(
-                        f"{raw} [{role}]" for _, raw, role in live_mod.entities_for(section, c)
-                    ),
-                }
-            )
-        if inserted:
-            dbmod.add_entity_norms(con, sorted(new_norms))
-            # the section that just grew, not 'ati' (which this once
-            # updated no matter which portal the cards came from)
-            con.execute(
-                "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = ?) WHERE source_id = ?",
-                [section, section],
-            )
-            bump_data_version()
+                    for norm, raw, role in live_mod.entities_for(section, c):
+                        new_norms.add(norm)
+                        con.execute(
+                            "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
+                            [rid, norm, raw, "org" if role in ("supplier", "institution", "recipient", "program", "corporation") else "person", role],
+                        )
+                    inserted += 1
+                rows_out.append(
+                    {
+                        "record_id": rid,
+                        "source_id": section,
+                        "title": c["title"],
+                        "record_date": c["date"],
+                        "amount": c["amount"],
+                        "currency": "CAD",
+                        "fetch_method": "on_demand",
+                        "source_url": c["url"],
+                        "entities": ", ".join(
+                            f"{raw} [{role}]" for _, raw, role in live_mod.entities_for(section, c)
+                        ),
+                    }
+                )
+            if inserted:
+                dbmod.add_entity_norms(con, sorted(new_norms))
+                # the section that just grew, not 'ati' (which this once
+                # updated no matter which portal the cards came from)
+                con.execute(
+                    "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = ?) WHERE source_id = ?",
+                    [section, section],
+                )
+                bump_data_version()
         watch_res = None
         try:
             watch_res = watch_mod.scan_all(con, since=str(started))
