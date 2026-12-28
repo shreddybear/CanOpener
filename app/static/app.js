@@ -345,9 +345,8 @@ async function doSearch(force, label) {
   const dsl = currentDsl();
   const sig = JSON.stringify(dsl);
   if (force === false && sig === LAST_DSL) return;
-  // one search at a time: the server serves on a single database connection,
-  // so overlapping searches only queue up behind each other and pile the
-  // times on top of each other
+  // one search at a time: overlapping searches would fight over the results
+  // panel and the progress bar, and the extra work buys nothing
   if (SEARCH_BUSY) { toast("Search is still running — one at a time"); return; }
   SEARCH_BUSY = true;
   const btn = $("btn-search");
@@ -1363,7 +1362,9 @@ async function dmPollProgress() {
     const st = await api("/api/data/status");
     if (st.state === "running") clog(`data install in progress: ${st.source || ""} ${st.percent || 0}% — running in the background`, "info");
   } catch {}
+  // the search first: results on screen as soon as possible — the source
+  // list and groups load right behind it (S8)
+  doSearch(false, "the newest records").catch(() => {});
   await loadSources().catch(() => {});
   await loadGroups().catch(() => {});
-  await doSearch(false, "the newest records").catch(() => {});
 })();

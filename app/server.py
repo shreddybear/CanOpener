@@ -7,7 +7,8 @@ import threading
 import time
 from datetime import date, datetime
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+import duckdb
+from flask import Flask, Response, g, jsonify, request, send_from_directory
 
 from core import bundle as bundle_mod
 from core import db as dbmod
@@ -25,8 +26,45 @@ LIVE_SECTIONS = list(live_mod.SECTIONS)
 
 QUEUED_SOURCES = []
 
-_LOCK = threading.Lock()
-_CON = {"con": None, "path": None}
+# A per-request database connection replaces the old shared connection plus
+# global lock (S8). DuckDB connections are not thread-safe, but every
+# connection opened in this process to the same file shares one database
+# instance with MVCC — concurrent requests no longer queue behind each other,
+# and the background threads (scheduler, warmup, installs) already run on
+# their own connections to the same instance.
+#
+# The read-only endpoints cache their payloads against this counter, which is
+# bumped on every change to the data (ingest, update, purge, live insert).
+_DATA_VERSION = {"n": 0}
+_DATA_VERSION_LOCK = threading.Lock()
+_ROUTE_CACHE: dict = {}
+_ROUTE_CACHE_LOCK = threading.Lock()
+
+
+def bump_data_version() -> None:
+    with _DATA_VERSION_LOCK:
+        _DATA_VERSION["n"] += 1
+
+
+def data_version() -> int:
+    with _DATA_VERSION_LOCK:
+        return _DATA_VERSION["n"]
+
+
+def cached_route(key, compute):
+    """Run compute() and remember the payload until the data version changes.
+    If data changes while computing, the payload is thrown away (recomputed on
+    the next request) rather than served stale."""
+    v = data_version()
+    with _ROUTE_CACHE_LOCK:
+        hit = _ROUTE_CACHE.get(key)
+        if hit and hit[0] == v:
+            return hit[1]
+    payload = compute()
+    if data_version() == v:
+        with _ROUTE_CACHE_LOCK:
+            _ROUTE_CACHE[key] = (v, payload)
+    return payload
 
 # the servers that are serving this app (werkzeug objects, registered by the
 # entry point via register_shutdown_hooks): stopping them is what lets the
@@ -53,17 +91,20 @@ def register_window_close(fn) -> None:
 
 
 def get_db(db_path: str):
-    if _CON["con"] is None or _CON["path"] != db_path:
-        _CON["con"] = dbmod.open_db(db_path)
-        _CON["path"] = db_path
-    return _CON["con"]
+    # the request's own connection (created once per request, closed in the
+    # teardown); a plain connect — the schema is initialized at startup
+    con = getattr(g, "con", None)
+    if con is None or getattr(g, "db_path", None) != db_path:
+        con = duckdb.connect(db_path)
+        g.con = con
+        g.db_path = db_path
+    return con
 
 
 def _query(con, sql, params=()):
-    with _LOCK:
-        cur = con.execute(sql, list(params))
-        rows = cur.fetchall()
-        cols = [d[0] for d in cur.description]
+    cur = con.execute(sql, list(params))
+    rows = cur.fetchall()
+    cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r)) for r in rows]
 
 
@@ -254,6 +295,17 @@ def _entity_norms_warmup(db_path: str) -> None:
 
 def create_app(db_path: str) -> Flask:
     app = Flask(__name__, static_folder="static", static_url_path="")
+
+    @app.teardown_appcontext
+    def _close_request_connection(exc):
+        con = getattr(g, "con", None)
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+            g.con = None
+
     con = dbmod.open_db(db_path)
     try:
         con.execute("ALTER TABLE saved_searches ADD COLUMN last_run_at TIMESTAMP WITH TIME ZONE")
@@ -307,23 +359,17 @@ def create_app(db_path: str) -> Flask:
     def api_shutdown():
         # graceful stop from the web interface: the packaged app has no
         # console, so without this the only way to stop a --server run was
-        # killing the process. Close the database first (flushes the WAL),
-        # then stop the listening servers; the process exits when the entry
-        # point's serve loop returns (desktop window: closing the window).
-        # The UI tells us who is asking (desktop window vs a browser tab) —
-        # logged here for diagnostics; the window closes itself, a browser
-        # shows a plain farewell.
+        # killing the process. Stop the listening servers; the process exits
+        # when the entry point's serve loop returns (desktop window: closing
+        # the window). Connections (one per request, plus the background
+        # threads') are closed at teardown / thread exit, which flushes the
+        # WAL. The UI tells us who is asking (desktop window vs a browser
+        # tab) — logged here for diagnostics; the window closes itself, a
+        # browser shows a plain farewell.
         d = request.get_json(silent=True) or {}
         mode = d.get("mode")
         who = "the desktop window" if mode == "window" else "a browser tab"
         print(f"[shutdown] requested from {who} — stopping the app", flush=True)
-        try:
-            with _LOCK:
-                if _CON["con"] is not None:
-                    _CON["con"].close()
-                    _CON["con"] = None
-        except Exception as e:
-            print(f"[shutdown] db close: {type(e).__name__}: {e}", flush=True)
         for s in list(_SHUTDOWN_HOOKS):
             try:
                 s.shutdown()
@@ -342,7 +388,16 @@ def create_app(db_path: str) -> Flask:
 
     @app.route("/api/sources")
     def api_sources():
-        con = get_db(db_path)
+        # cached until the data version bumps (one scan of records, the
+        # live-fetched count folded in with FILTER instead of a second scan)
+        payload = cached_route(
+            ("sources",),
+            lambda: _build_sources_payload(db_path),
+        )
+        return jsonify(payload)
+
+    def _build_sources_payload(db_path_: str) -> dict:
+        con = get_db(db_path_)
         rows = _query(
             con,
             """
@@ -356,6 +411,7 @@ def create_app(db_path: str) -> Flask:
                    ANY_VALUE(s.last_ingest_at) AS last_ingest_at,
                    ANY_VALUE(s.status) AS status,
                    COUNT(r.record_id) AS live_count,
+                   COUNT(r.record_id) FILTER (WHERE r.fetch_method = 'on_demand') AS live_cached,
                    MIN(r.record_date) AS min_date,
                    MAX(r.record_date) AS max_date
             FROM sources s
@@ -375,35 +431,31 @@ def create_app(db_path: str) -> Flask:
             if r["source_id"] in LIVE_SECTIONS:
                 r["live_home"] = live_mod.SECTIONS[r["source_id"]]["home"]
                 r["live_name"] = live_mod.SECTIONS[r["source_id"]]["title"]
-        live_counts = _query(con, "SELECT source_id, COUNT(*) AS n FROM records WHERE fetch_method='on_demand' GROUP BY source_id")
-        lc = {r["source_id"]: r["n"] for r in live_counts}
         from core import updates as updates_mod
 
         for r in rows:
-            r["live_cached"] = lc.get(r["source_id"], 0)
             r["updatable"] = r["source_id"] in updates_mod.UPDATABLE
-        return jsonify({"sources": rows, "queued": QUEUED_SOURCES})
+        return {"sources": rows, "queued": QUEUED_SOURCES}
 
     def wait_entity_norms(con, timeout: float = 60.0, poll: float = 2.0) -> bool:
-        """Bounded wait for the background entity_norms build — done WITHOUT
-        holding _LOCK, so the app never freezes. Returns True when the small
-        table has landed (fast entity searches from here on), False when the
-        search should fall back to the mention table immediately (no data,
-        or the build did not land in time — slower, but correct)."""
+        """Bounded wait for the background entity_norms build. Returns True
+        when the small table has landed (fast entity searches from here on),
+        False when the search should fall back to the mention table
+        immediately (no data, or the build did not land in time — slower, but
+        correct)."""
         import time
 
         deadline = time.monotonic() + timeout
         while True:
-            with _LOCK:
-                ready = search.entity_norms_ready(con)
-                present = ready or search._entity_mentions_present(con)
+            ready = search.entity_norms_ready(con)
+            present = ready or search._entity_mentions_present(con)
             if ready:
                 return True
             if not present:
                 return False  # nothing to wait for
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(poll)  # the lock is not held here
+            time.sleep(poll)
 
     def run_search_with_expansion(dsl: dict, limit: int) -> dict:
         con = get_db(db_path)
@@ -414,10 +466,9 @@ def create_app(db_path: str) -> Flask:
                 dsl["entity"] = ",".join(related)
         if dsl.get("entity"):
             # during the start-up window the norms table may still be
-            # building; wait for it OUTSIDE the lock so the app stays live
+            # building; wait for it before searching (bounded, 60 s)
             wait_entity_norms(con)
-        with _LOCK:
-            return search.run_search(con, dsl, limit=limit)
+        return search.run_search(con, dsl, limit=limit)
 
     @app.route("/api/search")
     def api_search():
@@ -449,8 +500,7 @@ def create_app(db_path: str) -> Flask:
         )
         r["purged"] = bool(_one(con, "SELECT COUNT(*) AS n FROM purge_marks WHERE record_id = ?", [rid])["n"])
         # keep flag lives in record_keeps (survives re-ingest), not on the row
-        with _LOCK:
-            r["keep_flag"] = retention.has_keep_flag(con, rid)
+        r["keep_flag"] = retention.has_keep_flag(con, rid)
         # plain-language narrative, built only from this record's own facts
         # and verbatim text. Provider is pluggable (?provider=name) — an
         # LLM-assisted one would register itself and be selectable here.
@@ -473,76 +523,72 @@ def create_app(db_path: str) -> Flask:
             cards = live_mod.live_search(section, q)
         except Exception as e:
             return jsonify({"error": f"live fetch failed: {e}"}), 502
-        with _LOCK:
-            retention.seed_live_retention_policy(con)
+        retention.seed_live_retention_policy(con)
         rows_out = []
         inserted = 0
         new_norms: set = set()
-        with _LOCK:
-            started = con.execute("SELECT now()").fetchone()[0]
-        with _LOCK:
-            for c in cards:
-                rid = "live-" + section + "-" + hashlib.sha256(
-                    (section + "|" + c["record_id"]).encode()
-                ).hexdigest()[:20]
-                exists = con.execute("SELECT 1 FROM records WHERE record_id = ?", [rid]).fetchone()
-                if not exists:
-                    con.execute(
-                        """
-                        INSERT INTO records
-                        (record_id, source_id, source_ref, source_url, record_date, capture_date,
-                         fetch_method, content_hash, title, amount, currency, keep_flag, extra)
-                        VALUES (?,?,?,?,?, now(), 'on_demand', ?, ?, ?, 'CAD', FALSE, ?)
-                        """,
-                        [
-                            rid,
-                            section,
-                            c["record_id"],
-                            c["url"],
-                            c["date"],
-                            hashlib.sha256((section + "|" + c["record_id"] + "|" + c["title"]).encode()).hexdigest(),
-                            c["title"] or "(untitled)",
-                            c["amount"],
-                            json.dumps(c["fields"]),
-                        ],
-                    )
-                    for norm, raw, role in live_mod.entities_for(section, c):
-                        new_norms.add(norm)
-                        con.execute(
-                            "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
-                            [rid, norm, raw, "org" if role in ("supplier", "institution", "recipient", "program", "corporation") else "person", role],
-                        )
-                    inserted += 1
-                rows_out.append(
-                    {
-                        "record_id": rid,
-                        "source_id": section,
-                        "title": c["title"],
-                        "record_date": c["date"],
-                        "amount": c["amount"],
-                        "currency": "CAD",
-                        "fetch_method": "on_demand",
-                        "source_url": c["url"],
-                        "entities": ", ".join(
-                            f"{raw} [{role}]" for _, raw, role in live_mod.entities_for(section, c)
-                        ),
-                    }
-                )
-        if inserted:
-            with _LOCK:
-                dbmod.add_entity_norms(con, sorted(new_norms))
-                # the section that just grew, not 'ati' (which this once
-                # updated no matter which portal the cards came from)
+        started = con.execute("SELECT now()").fetchone()[0]
+        for c in cards:
+            rid = "live-" + section + "-" + hashlib.sha256(
+                (section + "|" + c["record_id"]).encode()
+            ).hexdigest()[:20]
+            exists = con.execute("SELECT 1 FROM records WHERE record_id = ?", [rid]).fetchone()
+            if not exists:
                 con.execute(
-                    "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = ?) WHERE source_id = ?",
-                    [section, section],
+                    """
+                    INSERT INTO records
+                    (record_id, source_id, source_ref, source_url, record_date, capture_date,
+                     fetch_method, content_hash, title, amount, currency, keep_flag, extra)
+                    VALUES (?,?,?,?,?, now(), 'on_demand', ?, ?, ?, 'CAD', FALSE, ?)
+                    """,
+                    [
+                        rid,
+                        section,
+                        c["record_id"],
+                        c["url"],
+                        c["date"],
+                        hashlib.sha256((section + "|" + c["record_id"] + "|" + c["title"]).encode()).hexdigest(),
+                        c["title"] or "(untitled)",
+                        c["amount"],
+                        json.dumps(c["fields"]),
+                    ],
                 )
+                for norm, raw, role in live_mod.entities_for(section, c):
+                    new_norms.add(norm)
+                    con.execute(
+                        "INSERT INTO entity_mentions (record_id, entity_norm, entity_raw, entity_type, role) VALUES (?,?,?,?,?)",
+                        [rid, norm, raw, "org" if role in ("supplier", "institution", "recipient", "program", "corporation") else "person", role],
+                    )
+                inserted += 1
+            rows_out.append(
+                {
+                    "record_id": rid,
+                    "source_id": section,
+                    "title": c["title"],
+                    "record_date": c["date"],
+                    "amount": c["amount"],
+                    "currency": "CAD",
+                    "fetch_method": "on_demand",
+                    "source_url": c["url"],
+                    "entities": ", ".join(
+                        f"{raw} [{role}]" for _, raw, role in live_mod.entities_for(section, c)
+                    ),
+                }
+            )
+        if inserted:
+            dbmod.add_entity_norms(con, sorted(new_norms))
+            # the section that just grew, not 'ati' (which this once
+            # updated no matter which portal the cards came from)
+            con.execute(
+                "UPDATE sources SET records_total = (SELECT COUNT(*) FROM records WHERE source_id = ?) WHERE source_id = ?",
+                [section, section],
+            )
+            bump_data_version()
         watch_res = None
-        with _LOCK:
-            try:
-                watch_res = watch_mod.scan_all(con, since=str(started))
-            except Exception as we:
-                watch_res = {"error": str(we)}
+        try:
+            watch_res = watch_mod.scan_all(con, since=str(started))
+        except Exception as we:
+            watch_res = {"error": str(we)}
         return jsonify(
             {
                 "fetched": len(cards),
@@ -563,28 +609,23 @@ def create_app(db_path: str) -> Flask:
         fn = updates.UPDATABLE.get(source_id)
         if not fn:
             return jsonify({"error": f"no update path for {source_id} (updatable: {', '.join(updates.UPDATABLE)})"}), 404
+        con = get_db(db_path)
+        base = pathlib.Path(db_path).parent / "cache"
         try:
-            con = dbmod.open_db(db_path)
-        except Exception as e:
-            return jsonify({"error": f"cannot open a second database connection: {e}"}), 500
-        try:
-            base = pathlib.Path(db_path).parent / "cache"
             started = con.execute("SELECT now()").fetchone()[0]
             r = fn(base, con, print=lambda m: print(f"[update] {m}", flush=True))
             # real-time watch detection: any fresh record that hits an active watch
-            with _LOCK:
-                try:
-                    wres = watch_mod.scan_all(con, since=str(started))
-                    if wres.get("new_hits"):
-                        r["watch_hits"] = wres
-                except Exception as we:
-                    r["watch_error"] = str(we)
+            try:
+                wres = watch_mod.scan_all(con, since=str(started))
+                if wres.get("new_hits"):
+                    r["watch_hits"] = wres
+            except Exception as we:
+                r["watch_error"] = str(we)
+            bump_data_version()
             return jsonify(r)
         except Exception as e:
             print(f"[update] {source_id} failed: {type(e).__name__}: {e}", flush=True)
             return jsonify({"error": f"{type(e).__name__}: {e}"}), 502
-        finally:
-            con.close()
 
     @app.route("/api/entity/<path:norm>")
     def api_entity(norm):
@@ -715,11 +756,10 @@ def create_app(db_path: str) -> Flask:
         rule = d.get("rule", "keep_all")
         value = d.get("value")
         try:
-            with _LOCK:
-                pid = retention.add_policy(
-                    con, scope, rule, value=int(value) if value else None,
-                    scope_ref=d.get("scope_ref"), armed=bool(d.get("armed", True)),
-                )
+            pid = retention.add_policy(
+                con, scope, rule, value=int(value) if value else None,
+                scope_ref=d.get("scope_ref"), armed=bool(d.get("armed", True)),
+            )
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"policy_id": pid})
@@ -727,16 +767,14 @@ def create_app(db_path: str) -> Flask:
     @app.route("/api/policies/<pid>", methods=["DELETE"])
     def api_policies_delete(pid):
         con = get_db(db_path)
-        with _LOCK:
-            con.execute("DELETE FROM policies WHERE policy_id = ?", [pid])
+        con.execute("DELETE FROM policies WHERE policy_id = ?", [pid])
         return jsonify({"ok": True})
 
     @app.route("/api/policies/<pid>/armed", methods=["POST"])
     def api_policies_arm(pid):
         d = request.get_json(force=True)
         con = get_db(db_path)
-        with _LOCK:
-            con.execute("UPDATE policies SET armed = ? WHERE policy_id = ?", [bool(d.get("armed", True)), pid])
+        con.execute("UPDATE policies SET armed = ? WHERE policy_id = ?", [bool(d.get("armed", True)), pid])
         return jsonify({"ok": True})
 
     @app.route("/api/retention/preview")
@@ -747,8 +785,7 @@ def create_app(db_path: str) -> Flask:
                              "scope_ref": p["scope_ref"], "rule": p["rule"], "value": p["value"]}
             for p in _query(con, "SELECT policy_id, scope, scope_ref, rule, value FROM policies WHERE armed = TRUE")
         }
-        with _LOCK:
-            res = retention.dry_run(con)
+        res = retention.dry_run(con)
         marks = _one(con, "SELECT COUNT(*) AS n FROM purge_marks")["n"]
         for pp in res["per_policy"]:
             pp.update(pols.get(pp["policy_id"]) or {})
@@ -757,16 +794,14 @@ def create_app(db_path: str) -> Flask:
     @app.route("/api/retention/mark", methods=["POST"])
     def api_mark():
         con = get_db(db_path)
-        with _LOCK:
-            n = retention.mark(con)
+        n = retention.mark(con)
         return {"marked_total": n}
 
     @app.route("/api/retention/unmark", methods=["POST"])
     def api_unmark():
         d = request.get_json(silent=True) or {}
         con = get_db(db_path)
-        with _LOCK:
-            n = retention.unmark(con, d.get("policy_id"))
+        n = retention.unmark(con, d.get("policy_id"))
         return {"remaining_marks": n}
 
     @app.route("/api/retention/purge", methods=["POST"])
@@ -774,16 +809,15 @@ def create_app(db_path: str) -> Flask:
         d = request.get_json(silent=True) or {}
         grace = int(d.get("grace_seconds", retention.DEFAULT_GRACE_SECONDS))
         con = get_db(db_path)
-        with _LOCK:
-            n = retention.purge(con, grace)
+        n = retention.purge(con, grace)
+        bump_data_version()
         return {"remaining_marks": n}
 
     @app.route("/api/records/<rid>/keep", methods=["POST"])
     def api_keep(rid):
         d = request.get_json(force=True)
         con = get_db(db_path)
-        with _LOCK:
-            retention.set_keep_flag(con, rid, bool(d.get("keep", True)))
+        retention.set_keep_flag(con, rid, bool(d.get("keep", True)))
         return {"ok": True}
 
     @app.route("/api/groups", methods=["GET"])
@@ -805,21 +839,20 @@ def create_app(db_path: str) -> Flask:
     def create_group(name: str, dsl: dict, is_preset: bool) -> dict:
         con = get_db(db_path)
         gid = retention.new_id("grp")
-        with _LOCK:
-            where_sql, params = search.record_ids(con, dsl)
-            n = con.execute(
-                f"SELECT COUNT(*) FROM records r WHERE {where_sql}", params
-            ).fetchone()[0]
+        where_sql, params = search.record_ids(con, dsl)
+        n = con.execute(
+            f"SELECT COUNT(*) FROM records r WHERE {where_sql}", params
+        ).fetchone()[0]
+        con.execute(
+            "INSERT INTO groups (group_id, name, definition, is_preset) VALUES (?,?,?,?)",
+            [gid, name, json.dumps(dsl), is_preset],
+        )
+        if n:
             con.execute(
-                "INSERT INTO groups (group_id, name, definition, is_preset) VALUES (?,?,?,?)",
-                [gid, name, json.dumps(dsl), is_preset],
+                f"INSERT INTO group_members (group_id, record_id) "
+                f"SELECT ?, r.record_id FROM records r WHERE {where_sql}",
+                [gid] + list(params),
             )
-            if n:
-                con.execute(
-                    f"INSERT INTO group_members (group_id, record_id) "
-                    f"SELECT ?, r.record_id FROM records r WHERE {where_sql}",
-                    [gid] + list(params),
-                )
         return {"group_id": gid, "members": n}
 
     @app.route("/api/groups", methods=["POST"])
@@ -832,9 +865,8 @@ def create_app(db_path: str) -> Flask:
     @app.route("/api/groups/<gid>", methods=["DELETE"])
     def api_groups_delete(gid):
         con = get_db(db_path)
-        with _LOCK:
-            con.execute("DELETE FROM group_members WHERE group_id = ?", [gid])
-            con.execute("DELETE FROM groups WHERE group_id = ?", [gid])
+        con.execute("DELETE FROM group_members WHERE group_id = ?", [gid])
+        con.execute("DELETE FROM groups WHERE group_id = ?", [gid])
         return {"ok": True}
 
     @app.route("/api/groups/<gid>/search")
@@ -845,8 +877,7 @@ def create_app(db_path: str) -> Flask:
             return jsonify({"error": "not found"}), 404
         limit = min(int(request.args.get("limit", 50)), 500)
         dsl = {**(json.loads(g["definition"]) if g["definition"] else {}), "group": gid, "limit": limit}
-        with _LOCK:
-            res = search.run_search(con, dsl, limit=limit)
+        res = search.run_search(con, dsl, limit=limit)
         for row in res["rows"]:
             row["record_date"] = _ser(row["record_date"])
             row["amount"] = float(row["amount"]) if row.get("amount") is not None else None
@@ -875,7 +906,11 @@ def create_app(db_path: str) -> Flask:
 
     @app.route("/api/suggestions")
     def api_suggestions():
-        con = get_db(db_path)
+        # cached until the data version bumps
+        return jsonify(cached_route(("suggestions",), lambda: _build_suggestions(db_path)))
+
+    def _build_suggestions(db_path_: str) -> list:
+        con = get_db(db_path_)
         out = []
         cross = _query(
             con,
@@ -951,7 +986,7 @@ def create_app(db_path: str) -> Flask:
                     "dsl": None,
                 }
             )
-        return jsonify(out)
+        return out
 
     @app.route("/api/saved_searches", methods=["GET"])
     def api_saved():
@@ -970,25 +1005,22 @@ def create_app(db_path: str) -> Flask:
         sid = retention.new_id("ss")
         name = (d.get("name") or "Untitled search").strip()
         dsl = d.get("dsl") or {}
-        with _LOCK:
-            con.execute(
-                "INSERT INTO saved_searches (search_id, name, dsl, schedule) VALUES (?,?,?,?)",
-                [sid, name, json.dumps({k: v for k, v in dsl.items() if v is not None and k != "limit"}), d.get("schedule", "never") or "never"],
-            )
+        con.execute(
+            "INSERT INTO saved_searches (search_id, name, dsl, schedule) VALUES (?,?,?,?)",
+            [sid, name, json.dumps({k: v for k, v in dsl.items() if v is not None and k != "limit"}), d.get("schedule", "never") or "never"],
+        )
         return {"search_id": sid}
 
     @app.route("/api/saved_searches/<sid>", methods=["DELETE"])
     def api_saved_delete(sid):
         con = get_db(db_path)
-        with _LOCK:
-            con.execute("DELETE FROM saved_searches WHERE search_id = ?", [sid])
+        con.execute("DELETE FROM saved_searches WHERE search_id = ?", [sid])
         return {"ok": True}
 
     @app.route("/api/watch", methods=["GET"])
     def api_watch():
         con = get_db(db_path)
-        with _LOCK:
-            return jsonify({"watches": watch_mod.list_watches(con), "hits": watch_mod.recent_hits(con, 100)})
+        return jsonify({"watches": watch_mod.list_watches(con), "hits": watch_mod.recent_hits(con, 100)})
 
     @app.route("/api/watch", methods=["POST"])
     def api_watch_add():
@@ -997,23 +1029,20 @@ def create_app(db_path: str) -> Flask:
         if not name:
             return jsonify({"error": "name required"}), 400
         con = get_db(db_path)
-        with _LOCK:
-            w = watch_mod.add_watch(con, name, d.get("type", "keyword"), d.get("notes", ""))
+        w = watch_mod.add_watch(con, name, d.get("type", "keyword"), d.get("notes", ""))
         return jsonify(w)
 
     @app.route("/api/watch/<wid>", methods=["DELETE"])
     def api_watch_delete(wid):
         con = get_db(db_path)
-        with _LOCK:
-            watch_mod.remove_watch(con, wid)
+        watch_mod.remove_watch(con, wid)
         return {"ok": True}
 
     @app.route("/api/watch/<wid>/active", methods=["POST"])
     def api_watch_active(wid):
         d = request.get_json(force=True) or {}
         con = get_db(db_path)
-        with _LOCK:
-            watch_mod.set_active(con, wid, bool(d.get("active", True)))
+        watch_mod.set_active(con, wid, bool(d.get("active", True)))
         return {"ok": True}
 
     @app.route("/api/watch/scan", methods=["POST"])
@@ -1021,26 +1050,30 @@ def create_app(db_path: str) -> Flask:
         d = request.get_json(silent=True) or {}
         since = d.get("since")  # ISO date; None = full scan
         con = get_db(db_path)
-        with _LOCK:
-            res = watch_mod.scan_all(con, since=since)
+        res = watch_mod.scan_all(con, since=since)
         return jsonify(res)
 
     @app.route("/api/analysis")
     def api_analysis():
         lim = min(int(request.args.get("limit", 40) or 40), 200)
-        con = get_db(db_path)
         try:
-            with _LOCK:
-                return jsonify(
-                    {
-                        "lobbyist_donor_xref": analysis.lobbyist_donor_xref(con, lim),
-                        "duplicate_donors": analysis.duplicate_donors(con, lim),
-                        "name_variant_donors": analysis.name_variant_donors(con, lim),
-                        "anomalies": analysis.anomalies(con, lim),
-                    }
-                )
+            # cached until the data version bumps (keyed by limit)
+            payload = cached_route(
+                ("analysis", lim),
+                lambda: _build_analysis(db_path, lim),
+            )
+            return jsonify(payload)
         except Exception as e:
             return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+
+    def _build_analysis(db_path_: str, lim: int) -> dict:
+        con = get_db(db_path_)
+        return {
+            "lobbyist_donor_xref": analysis.lobbyist_donor_xref(con, lim),
+            "duplicate_donors": analysis.duplicate_donors(con, lim),
+            "name_variant_donors": analysis.name_variant_donors(con, lim),
+            "anomalies": analysis.anomalies(con, lim),
+        }
 
     @app.route("/api/entity_candidates")
     def api_candidates():
@@ -1158,31 +1191,26 @@ def create_app(db_path: str) -> Flask:
             return jsonify({"error": "source and target must differ"}), 400
         con = get_db(db_path)
         mid = retention.new_id("mg")
-        with _LOCK:
-            con.execute(
-                "INSERT INTO merge_events (merge_id, target_entity, source_entity, reason, evidence) VALUES (?,?,?,?,?)",
-                [mid, tgt, src, d.get("reason", "manual"), d.get("evidence", "")],
-            )
+        con.execute(
+            "INSERT INTO merge_events (merge_id, target_entity, source_entity, reason, evidence) VALUES (?,?,?,?,?)",
+            [mid, tgt, src, d.get("reason", "manual"), d.get("evidence", "")],
+        )
         return {"merge_id": mid}
 
     @app.route("/api/entities/unmerge", methods=["POST"])
     def api_unmerge():
         d = request.get_json(force=True) or {}
         con = get_db(db_path)
-        with _LOCK:
-            con.execute("UPDATE merge_events SET reverted_at = now() WHERE merge_id = ?", [d.get("merge_id")])
+        con.execute("UPDATE merge_events SET reverted_at = now() WHERE merge_id = ?", [d.get("merge_id")])
         return {"ok": True}
 
     # ---- onboarding (first run) ----
 
     def _reset_db_conn() -> None:
-        with _LOCK:
-            if _CON["con"] is not None:
-                try:
-                    _CON["con"].close()
-                except Exception:
-                    pass
-                _CON["con"] = None
+        # the bundle replaced the database file. Nothing to reset: each
+        # request opens its own connection, so the next request simply
+        # connects to the new file (S8).
+        pass
 
     @app.route("/api/onboarding")
     def api_onboarding():
@@ -1275,6 +1303,7 @@ def create_app(db_path: str) -> Flask:
                     _setup_set(phase="ingesting", message=f"Ingesting {s} into the database…")
                     connector = registry.REGISTRY[s](str(dest))
                     stats = connector.ingest(con)
+                    bump_data_version()
                     with _SETUP_LOCK:
                         done = _SETUP["done"] + [{"id": s, "records": stats["records_ingested"]}]
                     _setup_set(done=done, message=f"{s}: {stats['records_ingested']:,} records ingested")
@@ -1416,6 +1445,7 @@ def create_app(db_path: str) -> Flask:
                         n = connector.ingest(con)["records_ingested"]
                         con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
                         dbmod.sync_entity_norms(con)
+                    bump_data_version()
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
                         recs = _DATA["records"] + n
@@ -1438,11 +1468,19 @@ def create_app(db_path: str) -> Flask:
 
     @app.route("/api/data")
     def api_data():
-        con = get_db(db_path)
-        total = _one(con, "SELECT COUNT(*) AS n FROM records")["n"]
-        local_counts = {r["source_id"]: r["n"] for r in _query(con, "SELECT source_id, COUNT(*) AS n FROM records GROUP BY source_id")}
+        # cached until the data version bumps
+        payload = cached_route(("data",), lambda: _build_data_payload(db_path))
+        return jsonify(payload)
+
+    def _build_data_payload(db_path_: str) -> dict:
+        con = get_db(db_path_)
+        # one scan of records: per-source totals, the total, and the
+        # live-fetched count folded in with FILTER (was three separate scans)
+        counts = _query(con, "SELECT source_id, COUNT(*) AS n, COUNT(*) FILTER (WHERE fetch_method = 'on_demand') AS live FROM records GROUP BY source_id")
+        local_counts = {r["source_id"]: r["n"] for r in counts}
+        live_counts = {r["source_id"]: r["live"] for r in counts}
+        total = sum(r["n"] for r in counts)
         install_methods = {r["source_id"]: r["install_method"] for r in _query(con, "SELECT source_id, install_method FROM sources")}
-        live_counts = {r["source_id"]: r["n"] for r in _query(con, "SELECT source_id, COUNT(*) AS n FROM records WHERE fetch_method = 'on_demand' GROUP BY source_id")}
         known = {s.SPEC.source_id: s.SPEC for s in registry.REGISTRY.values()}
         corp_name = "Federal corporate registry — Corporations Canada (live search)"
         ordered = [s for s in setup_mod.DATA_SOURCE_ORDER if s in pieces_mod.PIECES]
@@ -1466,7 +1504,7 @@ def create_app(db_path: str) -> Flask:
                     "live_records": live_counts.get(sid, 0),
                 }
             )
-        return jsonify({"records": total, "sources": sources, "presets": setup_mod.DATA_PRESETS})
+        return {"records": total, "sources": sources, "presets": setup_mod.DATA_PRESETS}
 
     def _prebuilt_reachable(url: str) -> tuple[bool, str]:
         # one quick HEAD before committing to N downloads: a private / dead
