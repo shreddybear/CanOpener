@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import pathlib
@@ -87,6 +88,25 @@ def register_shutdown_hooks(servers: list) -> None:
 def register_window_close(fn) -> None:
     global _WINDOW_CLOSE
     _WINDOW_CLOSE["fn"] = fn
+
+
+# the anchor connection (R2-01): one connection held open from startup until
+# shutdown. While it is held, every per-request duckdb.connect() shares the
+# in-process database instance, so a request's connect is ~0.2 ms instead of
+# re-opening the file (~20 ms). It also holds the file lock, so a second
+# CanOpener process cannot open the database while this one is idle —
+# app.py's second-instance check relies on that.
+_ANCHOR = {"con": None, "registered": False}
+
+
+def _close_anchor() -> None:
+    con = _ANCHOR["con"]
+    if con is not None:
+        _ANCHOR["con"] = None
+        try:
+            con.close()
+        except Exception:
+            pass
 
 
 def get_db(db_path: str):
@@ -356,7 +376,15 @@ def create_app(db_path: str) -> Flask:
             print(f"[migration] briefing_notes: rekeyed {n} note ids to stable content keys", flush=True)
     except Exception:
         pass
-    con.close()
+    # R2-01: keep this connection open for the life of the process (see
+    # _ANCHOR). Closing it here is what used to leave the file unheld between
+    # requests.
+    if _ANCHOR["con"] is not None:
+        _close_anchor()
+    _ANCHOR["con"] = con
+    if not _ANCHOR["registered"]:
+        atexit.register(_close_anchor)
+        _ANCHOR["registered"] = True
     _seed_sources(db_path)
     threading.Thread(target=_scheduler_loop, args=(db_path,), daemon=True).start()
     threading.Thread(target=_entity_norms_warmup, args=(db_path,), daemon=True).start()
@@ -377,11 +405,12 @@ def create_app(db_path: str) -> Flask:
         # console, so without this the only way to stop a --server run was
         # killing the process. Stop the listening servers; the process exits
         # when the entry point's serve loop returns (desktop window: closing
-        # the window). Connections (one per request, plus the background
-        # threads') are closed at teardown / thread exit, which flushes the
-        # WAL. The UI tells us who is asking (desktop window vs a browser
-        # tab) — logged here for diagnostics; the window closes itself, a
-        # browser shows a plain farewell.
+        # the window). The anchor connection (R2-01) is closed here so the
+        # file lock is released the moment the app stops; request
+        # connections close at teardown, background threads' at thread exit —
+        # whichever runs last flushes the WAL. The UI tells us who is asking
+        # (desktop window vs a browser tab) — logged here for diagnostics;
+        # the window closes itself, a browser shows a plain farewell.
         d = request.get_json(silent=True) or {}
         mode = d.get("mode")
         who = "the desktop window" if mode == "window" else "a browser tab"
@@ -391,6 +420,7 @@ def create_app(db_path: str) -> Flask:
                 s.shutdown()
             except Exception as e:
                 print(f"[shutdown] server stop: {type(e).__name__}: {e}", flush=True)
+        _close_anchor()
         closer = _WINDOW_CLOSE["fn"]
         if closer is not None:
             # window mode: close the desktop window from the Python side —

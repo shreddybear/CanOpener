@@ -278,6 +278,7 @@ def _db_in_use(exc: BaseException) -> bool:
     return (
         "already open" in msg
         or "could not lock" in msg
+        or "could not set lock" in msg
         or "file is already in use" in msg
         or "database file is already open" in msg
     )
