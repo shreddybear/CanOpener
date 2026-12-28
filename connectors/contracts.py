@@ -48,13 +48,28 @@ class ContractsConnector(ConnectorBase):
             na_values=["null", ""],
             low_memory=False,
         )
-        con.register("cb", df)
+        # materialize the frame once (with the record id precomputed) and
+        # point every insert at the temp table (S6)
+        con.register("cb_df", df)
+        try:
+            con.execute(
+                """
+                CREATE TEMP TABLE cb AS
+                SELECT *, 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24) AS rid
+                FROM cb_df
+                """
+            )
+            con.unregister("cb_df")
+        except Exception:
+            con.unregister("cb_df")
+            raise
+        del df  # the frame now lives in the temp table; drop the Python copy (S6)
 
         con.execute(
             """
             INSERT INTO records
             SELECT
-                'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24),
+                rid,
                 'contracts',
                 COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), ''),
                 'https://canadabuys.canada.ca/en/procurement',
@@ -99,7 +114,7 @@ class ContractsConnector(ConnectorBase):
                 SELECT rec_id, norm, raw,
                        ROW_NUMBER() OVER (PARTITION BY rec_id, norm ORDER BY pr) AS rn
                 FROM (
-                    SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24) AS rec_id,
+                    SELECT rid AS rec_id,
                            UPPER("supplierStandardizedName-nomNormaliseFournisseur-eng") AS norm,
                            "supplierStandardizedName-nomNormaliseFournisseur-eng" AS raw,
                            0 AS pr
@@ -107,7 +122,7 @@ class ContractsConnector(ConnectorBase):
                     WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
                       AND NULLIF(TRIM("supplierStandardizedName-nomNormaliseFournisseur-eng"), '') IS NOT NULL
                     UNION ALL
-                    SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24) AS rec_id,
+                    SELECT rid AS rec_id,
                            UPPER("supplierLegalName-nomLegalFournisseur-eng") AS norm,
                            "supplierLegalName-nomLegalFournisseur-eng" AS raw,
                            1 AS pr
@@ -122,14 +137,14 @@ class ContractsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("contractingEntityName-nomEntitContractante-eng"), ''), "contractingEntityName-nomEntitContractante-eng", 'org', 'contracting_department'
             FROM cb
             WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
               AND NULLIF(TRIM("contractingEntityName-nomEntitContractante-eng"), '') IS NOT NULL
             """
         )
-        con.unregister("cb")
+        con.execute("DROP TABLE IF EXISTS cb")
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("contracts is class A (bulk); on-demand lookup not needed")

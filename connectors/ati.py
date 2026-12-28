@@ -40,12 +40,28 @@ class AtiConnector(ConnectorBase):
         if not csv_path.exists():
             csv_path = p / "ati.csv"
         df = pd.read_csv(csv_path, encoding="utf-8-sig", dtype=str, keep_default_na=False, na_values=["null", ""])
-        con.register("ati", df)
+        # materialize the frame once (with the record id precomputed) and
+        # point every insert at the temp table (S6)
+        con.register("ati_df", df)
+        try:
+            con.execute(
+                """
+                CREATE TEMP TABLE ati AS
+                SELECT *, 'rec-' || substr(sha256('ati|' || "request_number" || '|' || TRIM("year") || '|' || TRIM("month") || '|' || COALESCE("owner_org", '')), 1, 24) AS rid
+                FROM ati_df
+                """
+            )
+            con.unregister("ati_df")
+        except Exception:
+            con.unregister("ati_df")
+            raise
+        del df  # the frame now lives in the temp table; drop the Python copy (S6)
+
         con.execute(
             """
             INSERT INTO records
             SELECT
-                'rec-' || substr(sha256('ati|' || "request_number" || '|' || TRIM("year") || '|' || TRIM("month") || '|' || COALESCE("owner_org", '')), 1, 24),
+                rid,
                 'ati',
                 "request_number",
                 'https://open.canada.ca/data/en/dataset/0797e893-751e-4695-8229-a5066e4fe43c',
@@ -79,13 +95,13 @@ class AtiConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('ati|' || "request_number" || '|' || TRIM("year") || '|' || TRIM("month") || '|' || COALESCE("owner_org", '')), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("owner_org_title"), ''), "owner_org_title", 'org', 'institution'
             FROM ati
             WHERE NULLIF(TRIM("owner_org_title"), '') IS NOT NULL
             """
         )
-        con.unregister("ati")
+        con.execute("DROP TABLE IF EXISTS ati")
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("ati is class A (bulk); on-demand lookup not needed")

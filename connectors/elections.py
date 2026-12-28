@@ -60,13 +60,29 @@ class ElectionsConnector(ConnectorBase):
             s = s + "|" + p_
         g = df.groupby(s, sort=False).cumcount()
         df["_key"] = s + "|" + g.astype(str)
-        con.register("elec", df)
+        # materialize the frame once (with the record id precomputed) and
+        # point every insert at the temp table — re-reading the registered
+        # DataFrame six times is what made the load slow (S6)
+        con.register("elec_df", df)
+        try:
+            con.execute(
+                """
+                CREATE TEMP TABLE elec AS
+                SELECT *, 'rec-' || substr(sha256('elections|' || "_key"), 1, 24) AS rid
+                FROM elec_df
+                """
+            )
+            con.unregister("elec_df")
+        except Exception:
+            con.unregister("elec_df")
+            raise
+        del df  # the frame now lives in the temp table; drop the Python copy (S6)
 
         con.execute(
             """
             INSERT INTO records
             SELECT
-                'rec-' || substr(sha256('elections|' || "_key"), 1, 24),
+                rid,
                 'elections',
                 COALESCE("Form ID", '') || '/' || COALESCE("Part Number of Return", ''),
                 'https://www.elections.ca/fin/oda/',
@@ -101,7 +117,7 @@ class ElectionsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('elections|' || "_key"), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER(TRIM(COALESCE("Recipient last name", '') || ' ' || COALESCE("Recipient first name", ''))), ''),
                    NULLIF(TRIM(COALESCE("Recipient last name", '') || ' ' || COALESCE("Recipient first name", '')), ''),
                    'person', 'recipient'
@@ -112,7 +128,7 @@ class ElectionsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('elections|' || "_key"), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("Political Party of Recipient"), ''), "Political Party of Recipient", 'org', 'party'
             FROM elec
             WHERE NULLIF(TRIM("Political Party of Recipient"), '') IS NOT NULL
@@ -121,7 +137,7 @@ class ElectionsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('elections|' || "_key"), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER(TRIM(COALESCE("Contributor last name", '') || ' ' || COALESCE("Contributor first name", ''))), ''),
                    NULLIF(TRIM(COALESCE("Contributor last name", '') || ' ' || COALESCE("Contributor first name", '')), ''),
                    'person', 'contributor'
@@ -132,7 +148,7 @@ class ElectionsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('elections|' || "_key"), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("Contributor name"), ''), "Contributor name", 'org', 'contributor_organization'
             FROM elec
             WHERE NULLIF(TRIM("Contributor name"), '') IS NOT NULL
@@ -142,13 +158,13 @@ class ElectionsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('elections|' || "_key"), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER(TRIM("Leadership contestant")), ''), TRIM("Leadership contestant"), 'person', 'leadership_contestant'
             FROM elec
             WHERE NULLIF(TRIM("Leadership contestant"), '') IS NOT NULL
             """
         )
-        con.unregister("elec")
+        con.execute("DROP TABLE IF EXISTS elec")
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("elections is class A (bulk); on-demand lookup not needed")

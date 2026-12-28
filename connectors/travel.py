@@ -34,13 +34,29 @@ class TravelConnector(ConnectorBase):
             keep_default_na=False,
             na_values=["null", ""],
         )
-        con.register("travel", df)
+        # materialize the frame once (with the record id precomputed) and
+        # point every insert at the temp table (S6)
+        con.register("travel_df", df)
+        try:
+            con.execute(
+                """
+                CREATE TEMP TABLE travel AS
+                SELECT *, 'rec-' || substr(sha256('travel|' || "ref_number" || '|' || COALESCE("start_date", '') || '|' || COALESCE("name", '') || '|' || COALESCE("total", '') || '|' || COALESCE("owner_org_title", '')), 1, 24) AS rid
+                FROM travel_df
+                """
+            )
+            con.unregister("travel_df")
+        except Exception:
+            con.unregister("travel_df")
+            raise
+        del df  # the frame now lives in the temp table; drop the Python copy (S6)
+
 
         con.execute(
             """
             INSERT INTO records
             SELECT
-                'rec-' || substr(sha256('travel|' || "ref_number" || '|' || COALESCE("start_date", '') || '|' || COALESCE("name", '') || '|' || COALESCE("total", '') || '|' || COALESCE("owner_org_title", '')), 1, 24),
+                rid,
                 'travel',
                 "ref_number",
                 'https://open.canada.ca/data/en/dataset/009f9a49-c2d9-4d29-a6d4-1a228da335ce',
@@ -75,7 +91,7 @@ class TravelConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('travel|' || "ref_number" || '|' || COALESCE("start_date", '') || '|' || COALESCE("name", '') || '|' || COALESCE("total", '') || '|' || COALESCE("owner_org_title", '')), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("name"), ''), "name", 'person', 'traveller'
             FROM travel
             WHERE NULLIF(TRIM("name"), '') IS NOT NULL
@@ -84,13 +100,13 @@ class TravelConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('travel|' || "ref_number" || '|' || COALESCE("start_date", '') || '|' || COALESCE("name", '') || '|' || COALESCE("total", '') || '|' || COALESCE("owner_org_title", '')), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("owner_org_title"), ''), "owner_org_title", 'org', 'institution'
             FROM travel
             WHERE NULLIF(TRIM("owner_org_title"), '') IS NOT NULL
             """
         )
-        con.unregister("travel")
+        con.execute("DROP TABLE IF EXISTS travel")
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("travel is class A (bulk); on-demand lookup not needed")

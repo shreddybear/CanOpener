@@ -47,13 +47,28 @@ class GrantsConnector(ConnectorBase):
         for p_ in parts[1:]:
             s = s + "|" + p_
         df["_key"] = s
-        con.register("gr", df)
+        # materialize the frame once (with the record id precomputed) and
+        # point every insert at the temp table (S6)
+        con.register("gr_df", df)
+        try:
+            con.execute(
+                """
+                CREATE TEMP TABLE gr AS
+                SELECT *, 'rec-' || substr(sha256('grants|' || "_key"), 1, 24) AS rid
+                FROM gr_df
+                """
+            )
+            con.unregister("gr_df")
+        except Exception:
+            con.unregister("gr_df")
+            raise
+        del df  # the frame now lives in the temp table; drop the Python copy (S6)
 
         con.execute(
             """
             INSERT INTO records
             SELECT
-                'rec-' || substr(sha256('grants|' || "_key"), 1, 24),
+                rid,
                 'grants',
                 COALESCE(NULLIF(TRIM("ref_number"), ''), ''),
                 'https://open.canada.ca/data/en/dataset/432527ab-7aac-45b5-81d6-7597107a7013',
@@ -95,7 +110,7 @@ class GrantsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('grants|' || "_key"), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER(split_part("recipient_legal_name", '|', 1)), ''), split_part("recipient_legal_name", '|', 1), 'org', 'recipient'
             FROM gr
             WHERE NULLIF(TRIM("recipient_legal_name"), '') IS NOT NULL
@@ -104,13 +119,13 @@ class GrantsConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('grants|' || "_key"), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("owner_org_title"), ''), "owner_org_title", 'org', 'granting_department'
             FROM gr
             WHERE NULLIF(TRIM("owner_org_title"), '') IS NOT NULL
             """
         )
-        con.unregister("gr")
+        con.execute("DROP TABLE IF EXISTS gr")
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("grants is class A (bulk); on-demand lookup not needed")

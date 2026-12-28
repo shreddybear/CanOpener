@@ -61,11 +61,21 @@ class SpendConnector(ConnectorBase):
             df["_d"] = dept
             df["_amt"] = amt
             name = "sp_ad"
-            con.register(name, df)
+            # materialize once with the record id precomputed (S6)
+            con.register(name + "_df", df)
+            try:
+                con.execute(
+                    f"CREATE TEMP TABLE {name} AS SELECT *, 'rec-' || substr(sha256(_k), 1, 24) AS rid FROM {name}_df"
+                )
+                con.unregister(name + "_df")
+            except Exception:
+                con.unregister(name + "_df")
+                raise
+            del df  # the frame now lives in the temp table; drop the Python copy (S6)
             con.execute(
                 f"""
                 INSERT INTO records
-                SELECT 'rec-' || substr(sha256(_k), 1, 24), 'spend',
+                SELECT rid, 'spend',
                        'ad-' || substr(sha256(_k), 1, 12),
                        'https://www.spend.ca/', ?, ?,
                        TRY_CAST(_f AS DATE), now(), ?,
@@ -78,12 +88,12 @@ class SpendConnector(ConnectorBase):
             con.execute(
                 f"""
                 INSERT INTO entity_mentions
-                SELECT 'rec-' || substr(sha256(_k), 1, 24),
+                SELECT rid,
                        NULLIF(UPPER(_d), ''), _d, 'org', 'department'
                 FROM "{name}" WHERE NULLIF(_d, '') IS NOT NULL
                 """,
             )
-            con.unregister(name)
+            con.execute(f"DROP TABLE IF EXISTS {name}")
 
         # all spending FY2010-2014 (aggregated to department x commodity x fiscal year)
         sa = None
@@ -121,11 +131,21 @@ class SpendConnector(ConnectorBase):
             agg["_a"] = "Spending " + agg["_fy"] + ": " + agg["_dept"] + " — " + agg["_cat"]
             agg["_amt"] = agg["_total"]
             name = "sp_all"
-            con.register(name, agg)
+            # materialize once with the record id precomputed (S6)
+            con.register(name + "_df", agg)
+            try:
+                con.execute(
+                    f"CREATE TEMP TABLE {name} AS SELECT *, 'rec-' || substr(sha256(_k), 1, 24) AS rid FROM {name}_df"
+                )
+                con.unregister(name + "_df")
+            except Exception:
+                con.unregister(name + "_df")
+                raise
+            del agg  # the frame now lives in the temp table; drop the Python copy (S6)
             con.execute(
                 f"""
                 INSERT INTO records
-                SELECT 'rec-' || substr(sha256(_k), 1, 24), 'spend',
+                SELECT rid, 'spend',
                        'all-' || substr(sha256(_k), 1, 12),
                        'https://www.spend.ca/', ?, ?,
                        TRY_CAST(LEFT(_fy, 4) || '-04-01' AS DATE), now(), ?,
@@ -139,9 +159,9 @@ class SpendConnector(ConnectorBase):
             con.execute(
                 f"""
                 INSERT INTO entity_mentions
-                SELECT 'rec-' || substr(sha256(_k), 1, 24),
+                SELECT rid,
                        NULLIF(UPPER(_dept), ''), _dept, 'org', 'department'
                 FROM "{name}" WHERE NULLIF(_dept, '') IS NOT NULL
                 """,
             )
-            con.unregister(name)
+            con.execute(f"DROP TABLE IF EXISTS {name}")

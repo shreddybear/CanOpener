@@ -40,12 +40,28 @@ class ContractsPDConnector(ConnectorBase):
             keep_default_na=False,
             na_values=["null", ""],
         )
-        con.register("cprd", df)
+        # materialize the frame once (with the record id precomputed) and
+        # point every insert at the temp table (S6)
+        con.register("cprd_df", df)
+        try:
+            con.execute(
+                """
+                CREATE TEMP TABLE cprd AS
+                SELECT *, 'rec-' || substr(sha256('contracts_pd|' || "reference_number" || '|' || COALESCE("vendor_name", '') || '|' || COALESCE("contract_date", '') || '|' || COALESCE("contract_value", '') || '|' || COALESCE("owner_org", '')), 1, 24) AS rid
+                FROM cprd_df
+                """
+            )
+            con.unregister("cprd_df")
+        except Exception:
+            con.unregister("cprd_df")
+            raise
+        del df  # the frame now lives in the temp table; drop the Python copy (S6)
+
         con.execute(
             """
             INSERT INTO records
             SELECT
-                'rec-' || substr(sha256('contracts_pd|' || "reference_number" || '|' || COALESCE("vendor_name", '') || '|' || COALESCE("contract_date", '') || '|' || COALESCE("contract_value", '') || '|' || COALESCE("owner_org", '')), 1, 24),
+                rid,
                 'contracts_pd',
                 "reference_number",
                 'https://open.canada.ca/data/en/dataset/d8f85d91-7dec-4fd1-8055-483b77225d8b',
@@ -86,7 +102,7 @@ class ContractsPDConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('contracts_pd|' || "reference_number" || '|' || COALESCE("vendor_name", '') || '|' || COALESCE("contract_date", '') || '|' || COALESCE("contract_value", '') || '|' || COALESCE("owner_org", '')), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("vendor_name"), ''), "vendor_name", 'org', 'supplier'
             FROM cprd
             WHERE NULLIF(TRIM("vendor_name"), '') IS NOT NULL
@@ -95,13 +111,13 @@ class ContractsPDConnector(ConnectorBase):
         con.execute(
             """
             INSERT INTO entity_mentions
-            SELECT 'rec-' || substr(sha256('contracts_pd|' || "reference_number" || '|' || COALESCE("vendor_name", '') || '|' || COALESCE("contract_date", '') || '|' || COALESCE("contract_value", '') || '|' || COALESCE("owner_org", '')), 1, 24),
+            SELECT rid,
                    NULLIF(UPPER("owner_org_title"), ''), "owner_org_title", 'org', 'institution'
             FROM cprd
             WHERE NULLIF(TRIM("owner_org_title"), '') IS NOT NULL
             """
         )
-        con.unregister("cprd")
+        con.execute("DROP TABLE IF EXISTS cprd")
 
     def _csv(self):
         import pathlib
