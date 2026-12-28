@@ -799,20 +799,21 @@ def create_app(db_path: str) -> Flask:
         con = get_db(db_path)
         gid = retention.new_id("grp")
         with _LOCK:
-            res = search.run_search(con, dsl, limit=200000)
-        with _LOCK:
+            where_sql, params = search.record_ids(con, dsl)
+            n = con.execute(
+                f"SELECT COUNT(*) FROM records r WHERE {where_sql}", params
+            ).fetchone()[0]
             con.execute(
                 "INSERT INTO groups (group_id, name, definition, is_preset) VALUES (?,?,?,?)",
                 [gid, name, json.dumps(dsl), is_preset],
             )
-            if res["rows"]:
+            if n:
                 con.execute(
-                    "INSERT INTO group_members (group_id, record_id) SELECT ?, record_id FROM records WHERE record_id IN ({})".format(
-                        ",".join(f"'{r['record_id']}'" for r in res["rows"][:200000])
-                    ),
-                    [gid],
+                    f"INSERT INTO group_members (group_id, record_id) "
+                    f"SELECT ?, r.record_id FROM records r WHERE {where_sql}",
+                    [gid] + list(params),
                 )
-        return {"group_id": gid, "members": len(res["rows"])}
+        return {"group_id": gid, "members": n}
 
     @app.route("/api/groups", methods=["POST"])
     def api_groups_add():
