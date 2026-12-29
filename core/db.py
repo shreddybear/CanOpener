@@ -375,6 +375,57 @@ def migrate_ati_dedup(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.Path) -> 
     return before - after
 
 
+def committee_evidence_stub_fold_needed(con: duckdb.DuckDBPyConnection) -> bool:
+    """Cheap pre-check (no writes): True when the one-time removal of redundant
+    committee-evidence editions has not yet run. The old shape kept a metadata
+    stub for a meeting even when a parseable XML transcript of the same meeting
+    (committee + evidence number + session) was also ingested; the folded shape
+    drops that stub, keeping the XML as the meeting's single record."""
+    if _migration_done(con, "committee_evidence_stub_fold"):
+        return False
+    # the XML per-turn rows and the PDF/HTML stubs use different evidence
+    # numbering in extra (transcript meeting number vs the file's EV number),
+    # so they cannot be matched on database fields; the presence of any
+    # stub is the old shape (a database ingested by the current connector
+    # still has PDF-only stubs, so the re-ingest is idempotent for it).
+    try:
+        return con.execute(
+            "SELECT COUNT(*) FROM records WHERE source_id = 'committee_evidence' "
+            " AND json_extract_string(extra, '$.format') IN ('pdf','htm','popover','0')"
+        ).fetchone()[0] > 0
+    except duckdb.Error:
+        return False
+
+
+def migrate_committee_evidence_stub_fold(con: duckdb.DuckDBPyConnection, sources_dir: pathlib.Path) -> int:
+    """R2-16 one-time migration: a committee meeting arrives in the Library of
+    Parliament archive in several editions — the full XML transcript plus older
+    PDF/HTML editions of the same meeting. The XML holds the complete record
+    (one row per speaking turn), so the PDF/HTML stub for the same meeting is
+    redundant and double-counts it. Re-ingest from the local files through the
+    connector, which now skips a non-XML edition when the meeting has a
+    parseable XML transcript. No-op when already applied (marker row) or when
+    the files are not on disk (deferred). Returns the number of stubs removed.
+    """
+    if not committee_evidence_stub_fold_needed(con):
+        return 0
+    ce_dir = sources_dir / "committee_evidence"
+    if not ce_dir.is_dir() or not any(ce_dir.iterdir()):
+        print("[migration] committee_evidence: no local files, fold deferred", flush=True)
+        return 0
+    before = con.execute(
+        "SELECT COUNT(*) FROM records WHERE source_id = 'committee_evidence'"
+    ).fetchone()[0]
+    from connectors.committee_evidence import CommitteeEvidenceConnector
+
+    CommitteeEvidenceConnector(str(ce_dir)).ingest(con)
+    after = con.execute(
+        "SELECT COUNT(*) FROM records WHERE source_id = 'committee_evidence'"
+    ).fetchone()[0]
+    _mark_migrated(con, "committee_evidence_stub_fold")
+    return before - after
+
+
 def sources_summary(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     return con.execute(
         """

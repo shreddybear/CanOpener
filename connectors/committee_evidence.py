@@ -133,6 +133,16 @@ class CommitteeEvidenceConnector(ConnectorBase):
                 abbr_name.setdefault(m.group(2), _clean(inst))
             parsed.append((f, "ok"))
 
+        # meetings that have a parseable XML transcript: the older PDF/HTML
+        # editions of the same meeting are redundant (the XML holds the full
+        # record), so they are not ingested as separate records
+        xml_docs: set[tuple[str, str, str]] = set()
+        for f, status in parsed:
+            if status == "ok":
+                m = re.match(r"^(\d{3})_([A-Z0-9]+)_(EV\d+)_", f.name)
+                if m:
+                    xml_docs.add((m.group(1), m.group(2), m.group(3)))
+
         rows: list[tuple] = []
         ents: list[tuple] = []
 
@@ -144,6 +154,8 @@ class CommitteeEvidenceConnector(ConnectorBase):
             origin_url = ORIGIN + f"{sess}/{abbr}/Evidence/{ev}/{base}"
 
             if status != "ok":
+                if (sess, abbr, ev) in xml_docs:
+                    continue
                 cname = abbr_name.get(abbr, abbr)
                 key = f"{SOURCE_ID}|{sess}|{abbr}|{ev}|{base}"
                 rid = "rec-" + hashlib.sha256(key.encode()).hexdigest()[:24]

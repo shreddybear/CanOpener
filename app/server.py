@@ -414,6 +414,19 @@ def create_app(db_path: str) -> Flask:
             print(f"[migration] ati: removed {n} duplicate request rows", flush=True)
     except Exception as e:
         print(f"[migration] ati dedup failed: {type(e).__name__}: {e}", flush=True)
+    try:
+        # R2-16 one-time migration: a committee meeting arrives in several
+        # editions (the full XML transcript plus older PDF/HTML editions of the
+        # same meeting); the XML is the complete record, so the redundant
+        # PDF/HTML stubs for a meeting that has an XML transcript are dropped.
+        # Re-ingests from the local files; a no-op once applied.
+        n = dbmod.migrate_committee_evidence_stub_fold(
+            con, pathlib.Path(db_path).parent / "sources"
+        )
+        if n:
+            print(f"[migration] committee_evidence: removed {n} redundant PDF/HTML editions", flush=True)
+    except Exception as e:
+        print(f"[migration] committee_evidence fold failed: {type(e).__name__}: {e}", flush=True)
     # R2-01: keep this connection open for the life of the process (see
     # _ANCHOR). Closing it here is what used to leave the file unheld between
     # requests.

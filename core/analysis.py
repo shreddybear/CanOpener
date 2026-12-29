@@ -223,11 +223,29 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
           WHERE r.source_id = 'elections'
             AND r.record_date IS NOT NULL
             AND r.record_date >= DATE '2004-01-01'
-            {_not_bulk('ec.entity_norm')}
-        ),
-        rows_ AS (
-          SELECT b.*,
-                 CASE WHEN b.contest <> '' THEN 'leadership'
+             {_not_bulk('ec.entity_norm')}
+         ),
+         base2 AS (
+           -- a leadership contribution is reported once per contestant of the
+           -- same contest (one form, one gift); count the physical gift once,
+           -- not once per contestant — s.367(1)(d) caps the contest, not each
+           -- contestant separately
+           SELECT record_id, amount, record_date, year, party, district, event,
+                  contest, postal, donor, donor_raw, recip_norm
+           FROM (
+             SELECT b.*,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY donor, postal, COALESCE(recip_norm, ''),
+                                   record_date, amount
+                      ORDER BY contest
+                    ) AS rn
+             FROM base b
+           ) t
+           WHERE contest = '' OR rn = 1
+         ),
+         rows_ AS (
+           SELECT b.*,
+                  CASE WHEN b.contest <> '' THEN 'leadership'
                       WHEN b.party IN {_NOT_A_PARTY!r} THEN 'independent'
                       WHEN b.district <> '' THEN 'district'
                       ELSE 'party' END AS pot,
@@ -241,14 +259,16 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
                       WHEN b.year = 2006 THEN {_LIMITS_2006}
                       WHEN b.year <= 2011 THEN {_LIMITS_2007_2011}
                       WHEN b.year <= 2014 THEN {_LIMITS_2012_2014}
-                      ELSE {_LIMITS_BASE} + {_LIMITS_STEP} * (b.year - {_LIMITS_BASE_YEAR}) END AS cap_year
-          FROM base b
-          -- testamentary gifts count only from the 2014 Act's Part 18 in-force date
+                       ELSE {_LIMITS_BASE} + {_LIMITS_STEP} * (b.year - {_LIMITS_BASE_YEAR}) END AS cap_year
+           FROM base2 b
+           -- testamentary gifts count only from the 2014 Act's Part 18 in-force date
           WHERE NOT (b.donor ILIKE '%estate of %' AND b.record_date < DATE '{_ESTATE_COUNTS_FROM}')
         ),
         -- one pot per donor: party and riding-level merge only under the
         -- 2004-2006 single-pot regime; independent is per election;
-        -- leadership per contest (per calendar year from 2015, s.367(1)(d))
+        -- leadership per contest, per calendar year from 2015 (s.367(1)(d)) —
+        -- the contest is keyed by party+year, since the data reports each
+        -- contestant of the same contest as separate rows
         keyed AS (
           SELECT r0.*,
                  CASE
@@ -258,9 +278,9 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
                    WHEN pot = 'independent' THEN
                      'in|' || donor || '|' || postal || '|' || COALESCE(recip_norm, '') || '|' || event
                    WHEN pot = 'leadership' AND year <= 2014 THEN
-                     'ld|' || donor || '|' || postal || '|' || contest
+                     'ld|' || donor || '|' || postal || '|' || party
                    ELSE
-                     'ld|' || donor || '|' || postal || '|' || contest || '|' || year
+                     'ld|' || donor || '|' || postal || '|' || party || '|' || year
                  END AS pot_key
           FROM rows_ r0
         ),
@@ -319,7 +339,8 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
             {
                 "donor": donor, "donor_raw": donor_raw, "postal": postal or None,
                 "pot": pot_disp, "party": party or None,
-                "contest": contest or None, "election": event or None,
+                "contest": (party if pot == "leadership" else contest) or None,
+                "election": event or None,
                 "regime": regime, "years": years,
                 "cap": float(cap), "counted": float(countable),
                 "total_gifts": float(total), "over_by": float(countable - cap),
