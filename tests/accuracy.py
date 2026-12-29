@@ -120,6 +120,24 @@ def travel_expected(src: pathlib.Path) -> tuple[int, float]:
 def elections_expected(src: pathlib.Path) -> tuple[int, float]:
     f = src / "PoliticalFinance" / "od_cntrbtn_audt_e.csv"
     df = _read_csv(f).drop_duplicates()
+    # R2-16 fold: a contribution directed to a leadership contest is
+    # reported once per contestant (and on more than one return); count
+    # each physical contribution once — the first leadership row per
+    # (contributor name, postal, recipient, date, amount) in file order
+    contest = df["Leadership contestant"].fillna("").str.strip()
+    recipient = df["Recipient"].fillna("").str.strip()
+    lc = (contest != "") & (recipient != "")
+    if lc.any():
+        fk = (
+            df["Contributor name"].fillna("").str.strip()
+            + "|" + df["Contributor Postal code"].fillna("").str.strip().str.upper()
+            + "|" + recipient
+            + "|" + df["Contribution Received date"].fillna("").str.strip()
+            + "|" + df["Monetary amount"].fillna("").str.strip()
+        )
+        dup = pd.Series(False, index=df.index)
+        dup[lc] = fk[lc].duplicated()
+        df = df[~dup]
     return count_where(df, "Recipient"), float(_num(df["Monetary amount"]).fillna(0).sum())
 
 
@@ -138,11 +156,11 @@ def main() -> int:
         "contracts": contracts_expected(src / "contracts"),
         "grants": grants_expected(src / "grants"),
         "ati": ati_expected(src / "ati"),
+        "elections": elections_expected(src / "elections"),
     }
     clean = {
         "contracts_pd": contracts_pd_expected(src / "contracts_pd"),
         "travel": travel_expected(src / "travel"),
-        "elections": elections_expected(src / "elections"),
         "lobbying_reg": lobbying_reg_expected(src / "lobbying_reg"),
     }
 

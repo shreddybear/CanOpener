@@ -213,7 +213,7 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
                  COALESCE(json_extract_string(r.extra, '$.party'), '') party,
                  COALESCE(json_extract_string(r.extra, '$.electoral_district'), '') district,
                  COALESCE(json_extract_string(r.extra, '$.electoral_event'), '') event,
-                 COALESCE(json_extract_string(r.extra, '$.leadership_contestant'), '') contest,
+                  COALESCE(json_extract_string(r.extra, '$.leadership_contestants[0]'), '') contest,
                  COALESCE(json_extract_string(r.extra, '$.contributor_postal'), '') postal,
                  ec.entity_norm donor, ec.entity_raw donor_raw,
                  er.entity_norm recip_norm

@@ -427,6 +427,20 @@ def create_app(db_path: str) -> Flask:
             print(f"[migration] committee_evidence: removed {n} redundant PDF/HTML editions", flush=True)
     except Exception as e:
         print(f"[migration] committee_evidence fold failed: {type(e).__name__}: {e}", flush=True)
+    try:
+        # R2-16 one-time migration: a contribution directed to a leadership
+        # contest is reported once per leadership contestant, so the
+        # leadership rows counted each physical contribution several times.
+        # Re-ingests from the local CSV, folding each repeat group to its
+        # first row (the distinct contestants are carried on the kept row);
+        # a no-op once applied.
+        n = dbmod.migrate_elections_leadership(
+            con, pathlib.Path(db_path).parent / "sources" / "elections"
+        )
+        if n:
+            print(f"[migration] elections: folded {n} per-leadership-contestant repeat rows", flush=True)
+    except Exception as e:
+        print(f"[migration] elections leadership fold failed: {type(e).__name__}: {e}", flush=True)
     # R2-01: keep this connection open for the life of the process (see
     # _ANCHOR). Closing it here is what used to leave the file unheld between
     # requests.

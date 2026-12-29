@@ -240,8 +240,7 @@ class DeterministicProvider(NarrativeProvider):
             facts=_f(DATE=_date(rec.get("record_date")),
                      DISTRICT=e.get("electoral_district"),
                      EVENT=e.get("electoral_event"),
-                     REPORT=e.get("financial_report"),
-                     LEADERSHIP_CONTESTANT=e.get("leadership_contestant")),
+                     REPORT=e.get("financial_report")),
         )
 
     def _t_grants(self, rec, mentions):

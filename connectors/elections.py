@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pathlib
 from datetime import datetime
 
@@ -60,6 +61,31 @@ class ElectionsConnector(ConnectorBase):
             s = s + "|" + p_
         g = df.groupby(s, sort=False).cumcount()
         df["_key"] = s + "|" + g.astype(str)
+        # R2-16: a contribution directed to a leadership contest is reported
+        # once per leadership contestant (and on more than one return), so
+        # the same physical contribution arrives as several rows. Fold each
+        # repeat group to its first row in file order — the row keeps its
+        # record id — and carry the group's distinct contestants on it.
+        contest = df["Leadership contestant"].fillna("").str.strip()
+        recipient = df["Recipient"].fillna("").str.strip()
+        lc = (contest != "") & (recipient != "")
+        df["_folded"] = False
+        df["_lc_list"] = None
+        if lc.any():
+            fk = (
+                df["Contributor name"].fillna("").str.strip()
+                + "|" + df["Contributor Postal code"].fillna("").str.strip().str.upper()
+                + "|" + recipient
+                + "|" + df["Contribution Received date"].fillna("").str.strip()
+                + "|" + df["Monetary amount"].fillna("").str.strip()
+            )
+            df.loc[lc, "_folded"] = fk[lc].duplicated()
+            sub = pd.DataFrame({"fk": fk[lc].values, "contest": contest[lc].values})
+            sub["pos"] = list(range(len(sub)))
+            firsts = sub.sort_values(["fk", "pos"]).drop_duplicates(subset=["fk", "contest"])
+            lists = firsts.groupby("fk")["contest"].agg(list).apply(json.dumps)
+            kept = df.index[lc & ~df["_folded"]]
+            df.loc[kept, "_lc_list"] = fk[kept].map(lists)
         # materialize the frame once (with the record id precomputed) and
         # point every insert at the temp table — re-reading the registered
         # DataFrame six times is what made the load slow (S6)
@@ -70,6 +96,7 @@ class ElectionsConnector(ConnectorBase):
                 CREATE TEMP TABLE elec AS
                 SELECT *, 'rec-' || substr(sha256('elections|' || "_key"), 1, 24) AS rid
                 FROM elec_df
+                WHERE NOT "_folded"
                 """
             )
             con.unregister("elec_df")
@@ -96,20 +123,24 @@ class ElectionsConnector(ConnectorBase):
                 NULLIF(TRIM("Monetary amount"), '')::NUMERIC,
                 'CAD',
                 FALSE,
-                to_json({
-                    'contributor_type': NULLIF(TRIM("Contributor type"), ''),
-                    'party': NULLIF(TRIM("Political Party of Recipient"), ''),
-                    'electoral_district': NULLIF(TRIM("Electoral District"), ''),
-                    'electoral_event': NULLIF(TRIM("Electoral event"), ''),
-                    'contributor_city': NULLIF(TRIM("Contributor City"), ''),
-                    'contributor_province': NULLIF(TRIM("Contributor Province"), ''),
-                    'contributor_postal': NULLIF(TRIM("Contributor Postal code"), ''),
-                    'non_monetary_amount': NULLIF(TRIM("Non-Monetary amount"), ''),
-                    'leadership_contestant': NULLIF(TRIM("Leadership contestant"), ''),
-                    'financial_report': NULLIF(TRIM("Financial Report"), '')
-                })
-            FROM elec
-            WHERE NULLIF(TRIM("Recipient"), '') IS NOT NULL
+                CASE WHEN _lc_list IS NULL THEN extra_base
+                     ELSE json_set(extra_base, '$.leadership_contestants', _lc_list::JSON) END
+            FROM (
+                SELECT e.*,
+                       to_json({
+                           'contributor_type': NULLIF(TRIM("Contributor type"), ''),
+                           'party': NULLIF(TRIM("Political Party of Recipient"), ''),
+                           'electoral_district': NULLIF(TRIM("Electoral District"), ''),
+                           'electoral_event': NULLIF(TRIM("Electoral event"), ''),
+                           'contributor_city': NULLIF(TRIM("Contributor City"), ''),
+                           'contributor_province': NULLIF(TRIM("Contributor Province"), ''),
+                           'contributor_postal': NULLIF(TRIM("Contributor Postal code"), ''),
+                           'non_monetary_amount': NULLIF(TRIM("Non-Monetary amount"), ''),
+                           'financial_report': NULLIF(TRIM("Financial Report"), '')
+                       }) AS extra_base
+                FROM elec e
+                WHERE NULLIF(TRIM("Recipient"), '') IS NOT NULL
+            ) x
             """,
             [self.mirror_url or None, self.snapshot_at, self.fetch_method],
         )
@@ -155,13 +186,16 @@ class ElectionsConnector(ConnectorBase):
               AND NULLIF(TRIM("Contributor last name"), '') IS NULL
             """
         )
+        # one mention per distinct contestant of the kept row's repeat group
         con.execute(
             """
             INSERT INTO entity_mentions
             SELECT rid,
-                   NULLIF(UPPER(TRIM("Leadership contestant")), ''), TRIM("Leadership contestant"), 'person', 'leadership_contestant'
-            FROM elec
-            WHERE NULLIF(TRIM("Leadership contestant"), '') IS NOT NULL
+                   NULLIF(UPPER(c), ''), c, 'person', 'leadership_contestant'
+            FROM elec, LATERAL (
+                SELECT json_extract_string(unnest(CAST(_lc_list AS JSON[])), '$') AS c
+            )
+            WHERE _lc_list IS NOT NULL
             """
         )
         con.execute("DROP TABLE IF EXISTS elec")

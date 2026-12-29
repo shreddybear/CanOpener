@@ -426,6 +426,49 @@ def migrate_committee_evidence_stub_fold(con: duckdb.DuckDBPyConnection, sources
     return before - after
 
 
+def elections_leadership_fold_needed(con: duckdb.DuckDBPyConnection) -> bool:
+    """Cheap pre-check (no writes): True when the one-time fold of the
+    per-leadership-contestant repeat rows has not yet run. The old shape
+    carries the singular extra key leadership_contestant; the folded shape
+    carries the leadership_contestants list, so a database ingested by the
+    current connector does not re-trigger the migration."""
+    if _migration_done(con, "elections_leadership_fold"):
+        return False
+    try:
+        return con.execute(
+            "SELECT COUNT(*) FROM records WHERE source_id = 'elections' "
+            "AND json_extract_string(extra, '$.leadership_contestant') IS NOT NULL"
+        ).fetchone()[0] > 0
+    except duckdb.Error:
+        return False
+
+
+def migrate_elections_leadership(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.Path) -> int:
+    """R2-16 one-time migration: a contribution directed to a leadership
+    contest arrives in the Elections Canada file once per leadership
+    contestant (and on more than one return), so the leadership rows
+    counted the same physical contribution several times. Re-ingest the
+    source through the connector, which folds each repeat group to its
+    first row in file order (the record id is unchanged) and carries the
+    distinct contestants on the kept row. No-op when already applied
+    (marker row) or when the CSV is not on disk (deferred, retried on a
+    later startup). Returns the number of rows folded.
+    """
+    if not elections_leadership_fold_needed(con):
+        return 0
+    csv = csv_dir / "PoliticalFinance" / "od_cntrbtn_audt_e.csv"
+    if not csv.exists():
+        print("[migration] elections: no local CSV, leadership fold deferred", flush=True)
+        return 0
+    before = con.execute("SELECT COUNT(*) FROM records WHERE source_id = 'elections'").fetchone()[0]
+    from connectors.elections import ElectionsConnector
+
+    ElectionsConnector(str(csv_dir)).ingest(con)
+    after = con.execute("SELECT COUNT(*) FROM records WHERE source_id = 'elections'").fetchone()[0]
+    _mark_migrated(con, "elections_leadership_fold")
+    return before - after
+
+
 def sources_summary(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     return con.execute(
         """
