@@ -2,8 +2,9 @@
 
 The installers ship the app only, no data: the database, the download cache
 (the bundle and per-source pieces land under <data>/cache) and the startup
-error log all live in a per-user data directory, so an uninstall never
-touches your data.
+error log all live in a per-user data directory, so an uninstall leaves your
+data untouched by default (the Windows uninstaller offers to delete it —
+packaging/CanOpener.iss).
 
 Windows:  %LOCALAPPDATA%\\CanOpener
 macOS:    ~/Library/Application Support/CanOpener

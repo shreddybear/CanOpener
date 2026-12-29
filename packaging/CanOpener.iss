@@ -189,3 +189,124 @@ begin
       + 'If it cannot be installed at all, you can still use CanOpener: run CanOpener.exe --server from a command prompt and open http://127.0.0.1:8321 in your browser.',
       mbInformation, MB_OK);
 end;
+
+{ P2-1: the uninstall removes only the install folder ({app}); CanOpener's
+  data (the database, the downloaded data and the startup error log, see
+  desktop.py's data_dir) lives in a separate per-user folder,
+  {localappdata}\CanOpener. The uninstall must offer to delete it too,
+  showing its size so the user knows what they are deleting. Inno has no
+  post-uninstall confirm UI ([UninstallRun] commands run without one), so
+  the confirm and the delete happen here, at the start of the usUninstall
+  step - after the standard confirm page, before the app files are
+  removed. A silent uninstall has no wizard to confirm on, so it leaves
+  the data alone. }
+
+{ Recursive size of a directory tree, in bytes. Ok is False when the
+  directory does not exist; a directory that exists but cannot be
+  enumerated still reports as present (size unknown). The five reserved
+  device names are skipped: DirExists answers True for them. }
+function DataDirSizeBytes(const Path: String; var Ok: Boolean): Int64;
+var
+  FindRec: TFindRec;
+  Name, Sub: String;
+  Total: Int64;
+begin
+  Total := 0;
+  Ok := DirExists(Path);
+  if not Ok then
+    Exit;
+  if FindFirst(Path + '\*', FindRec) then
+  begin
+    try
+      repeat
+        Name := FindRec.Name;
+        if (Name <> '.') and (Name <> '..')
+          and (Name <> 'CON') and (Name <> 'PRN') and (Name <> 'AUX')
+          and (Name <> 'NUL') then
+        begin
+          Sub := Path + '\' + Name;
+          if DirExists(Sub) then
+          begin
+            Total := Total + DataDirSizeBytes(Sub, Ok);
+          end
+          else
+          begin
+            Total := Total + (Int64(FindRec.SizeHigh) shl 32) + FindRec.SizeLow;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+{ Int64 to string without relying on float formatting. }
+function BigToStr(V: Int64): String;
+var
+  A: Int64;
+  D: Integer;
+  S: String;
+begin
+  S := '';
+  A := V;
+  if A = 0 then
+  begin
+    Result := '0';
+    Exit;
+  end;
+  while A >= 10 do
+  begin
+    D := Integer(A mod 10);
+    A := A div 10;
+    S := IntToStr(D) + S;
+  end;
+  Result := IntToStr(Integer(A)) + S;
+end;
+
+{ Bytes to a size the user can read: GB with one decimal, else MB / KB. }
+function DataSizeText(const Bytes: Int64): String;
+var
+  Mb, Gb10: Int64;
+begin
+  if Bytes >= 1073741824 then
+  begin
+    Mb := Bytes div 1048576;
+    Gb10 := Mb * 10 div 1024;
+    Result := BigToStr(Gb10 div 10) + '.' + BigToStr(Gb10 mod 10) + ' GB';
+  end
+  else if Bytes >= 1048576 then
+    Result := BigToStr(Bytes div 1048576) + ' MB'
+  else
+    Result := BigToStr(Bytes div 1024) + ' KB';
+end;
+
+procedure CurUnstepChanged(CurUnStep: TUninstallStep);
+var
+  Cmd, DataDir: String;
+  Bytes: Int64;
+  Ok: Boolean;
+begin
+  if CurUnStep <> usUninstall then
+    Exit;
+  Cmd := UpCase(ExpandConstant('{cmdline}'));
+  if (Pos('/SILENT', Cmd) > 0) or (Pos('/VERYSILENT', Cmd) > 0) then
+    Exit;
+  DataDir := ExpandConstant('{localappdata}\CanOpener');
+  if not DirExists(DataDir) then
+    Exit;
+  Bytes := DataDirSizeBytes(DataDir, Ok);
+  if MsgBox('CanOpener''s data (the database, downloaded data and the startup error log) is stored separately from the program, in:' + #13#10#13#10
+      + DataDir + #13#10#13#10
+      + 'Its current size is ' + DataSizeText(Bytes) + '. Delete the data as well, so nothing is left behind?' + #13#10#13#10
+      + 'Say No if you might reinstall CanOpener - the data will be kept, and a reinstall will use it.',
+      mbConfirmation, MB_YESNO) = IDYES then
+  begin
+    if DelTree(DataDir) then
+      MsgBox('CanOpener''s data has been deleted.', mbInformation, MB_OK)
+    else
+      MsgBox('Some of CanOpener''s data could not be deleted, probably because CanOpener is still running and holding its files. Close CanOpener, then delete the folder manually:' + #13#10#13#10
+          + DataDir,
+        mbInformation, MB_OK);
+  end;
+end;
