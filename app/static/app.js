@@ -1053,10 +1053,32 @@ async function loadXRef() {
     document.querySelector("#namevar-table tbody").innerHTML = (d.name_variant_donors || []).map((r) => `
       <tr><td><b>${esc(r.name)}</b></td><td>${r.distinct_postals}</td><td class="mono dim">${esc(r.postals)}</td><td>${r.payments}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">None.</td></tr>';
     const an = d.anomalies || {};
-    document.querySelector("#anom-over-table tbody").innerHTML = (an.over_max || []).map((r) => `
-      <tr><td><b>${esc(r.donor)}</b></td><td style="color:var(--err)">$${Number(r.amount).toLocaleString()}</td><td class="dim">${esc(r.party)}</td><td class="dim">${esc(r.event)}</td><td class="dim">${r.date || '—'}</td></tr>`).join("") || '<tr><td colspan="5" class="dim">None.</td></tr>';
+    const potLabel = (r) => {
+      if (r.pot === "combined") return "party + riding-level (one pot, 2004–2006)" + (r.party ? " — " + r.party : "");
+      if (r.pot === "party") return "party" + (r.party ? " — " + r.party : "");
+      if (r.pot === "district") return "riding-level" + (r.party ? " — " + r.party : "");
+      if (r.pot === "independent") return "independent candidate" + (r.election ? " — " + r.election : "");
+      if (r.pot === "leadership") return "leadership" + (r.contest ? " — " + r.contest : "");
+      return r.pot || "—";
+    };
+    const donorCell = (r) => `<b>${esc(r.donor_raw || r.donor)}</b>${r.postal ? `<div class="dim mono">${esc(r.postal)}</div>` : ""}`;
+    document.querySelector("#anom-over-table tbody").innerHTML = (an.possible_over_limit || []).map((r) => `
+      <tr><td>${donorCell(r)}</td><td class="dim">${esc(potLabel(r))}</td><td class="dim">${esc(r.regime)} · ${esc(r.years)}</td>
+        <td>$${Number(r.cap).toLocaleString()}</td><td>$${Number(r.counted).toLocaleString()}</td>
+        <td style="color:var(--err)">$${Number(r.over_by).toLocaleString()}</td>
+        <td class="dim">${esc((r.labels || []).join(" · "))}</td></tr>`).join("") || '<tr><td colspan="7" class="dim">None.</td></tr>';
+    document.querySelector("#anom-org-table tbody").innerHTML = (an.organization_bans || []).map((r) => `
+      <tr><td>${donorCell(r)}</td><td class="dim">${esc(r.election || r.party || "—")}</td><td class="dim">${esc(r.years || r.year || "—")}</td>
+        <td>$${Number(r.total ?? r.amount).toLocaleString()}</td>
+        <td class="dim">${esc((r.labels || []).join(" · "))}</td></tr>`).join("") || '<tr><td colspan="5" class="dim">None.</td></tr>';
+    document.querySelector("#anom-undated-table tbody").innerHTML = (an.undated_over_max || []).map((r) => `
+      <tr><td><b>${esc(r.donor_raw || r.donor)}</b></td><td class="dim mono">${esc(r.postal || "")}</td><td class="dim">${esc(r.party || "")}</td>
+        <td>$${Number(r.amount).toLocaleString()}</td><td class="dim">${esc((r.labels || []).join(" · "))}</td></tr>`).join("") || '<tr><td colspan="5" class="dim">None.</td></tr>';
     document.querySelector("#anom-pat-table tbody").innerHTML = (an.identical_amount_patterns || []).map((r) => `
       <tr><td>$${Number(r.amount).toLocaleString()}</td><td>${r.distinct_donors}</td><td>${r.payments}</td></tr>`).join("") || '<tr><td colspan="3" class="dim">None.</td></tr>';
+    const est = an.excluded_estate_pre2014 || {};
+    $("xref-notes").textContent = (an.notes || "") + " Testamentary gifts excluded as exempt through 2014-12-18: " +
+      (Number(est.rows || 0).toLocaleString()) + " gift(s), $" + (Number(est.total || 0).toLocaleString());
     status.textContent = "Loaded.";
   } catch (e) { status.textContent = "Error: " + e.message; }
 }
