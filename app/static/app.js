@@ -551,7 +551,7 @@ async function openRecord(id) {
     `<span class="k">${esc(k.replace(/_/g, " "))}</span><span class="v">${Array.isArray(v) ? esc(v.join(", ")) : esc(v)}</span>`).join("");
   const histHtml = hist ? `<h3>Amendment history</h3><div class="kv">${hist.map(h =>
     `<span class="k">${esc(String(h.amendment_number) === "0" || h.amendment_number == null ? "Original" : "Amendment " + h.amendment_number)}</span>
-     <span class="v mono">${esc(h.amendment_date || h.agreement_start_date || "—")}${h.agreement_value != null ? ` · $${fmtMoney(h.agreement_value)}` : ""}${h.agreement_end_date ? ` · ends ${esc(h.agreement_end_date)}` : ""}</span>`
+      <span class="v mono">${esc(h.amendment_date || h.agreement_start_date || "—")}${h.agreement_value != null ? ` · $${fmtMoney(h.agreement_value)}` : ""}${h.contract_amount != null ? ` · $${fmtMoney(h.contract_amount)}` : ""}${h.agreement_end_date ? ` · ends ${esc(h.agreement_end_date)}` : ""}</span>`
   ).join("")}</div>` : "";
   $("drawer").innerHTML = `
     <button class="close" id="dr-close">✕</button>

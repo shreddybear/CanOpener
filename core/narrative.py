@@ -168,6 +168,7 @@ class DeterministicProvider(NarrativeProvider):
     # generic detail pass
     SELF_RENDERED = {
         "grants": ("amendment_history",),
+        "contracts": ("amendment_history",),
     }
 
     # verbatim text carried into the report, per source: (HEADING, extra key)
@@ -298,7 +299,7 @@ class DeterministicProvider(NarrativeProvider):
             f"worth {amount}" if amount else "",
             f"for {e['unspsc_description']}" if e.get("unspsc_description") else "",
         ])
-        return Narrative(
+        n = Narrative(
             lead=lead,
             facts=_f(STATUS=e.get("status"),
                      START=_date(e.get("contract_start")),
@@ -306,6 +307,16 @@ class DeterministicProvider(NarrativeProvider):
                      TOTAL_AS_FILED=_money(e.get("total_contract_value")) or e.get("total_contract_value"),
                      CATEGORY=e.get("procurement_category")),
         )
+        hist = e.get("amendment_history") or []
+        if len(hist) > 1:
+            last = hist[-1]
+            n.facts.append(("AMENDED", " ".join(
+                x for x in [
+                    f"{len(hist) - 1} time" + ("" if len(hist) - 1 == 1 else "s"),
+                    f"last on {_date(last.get('amendment_date'))}" if _date(last.get("amendment_date")) else "",
+                ] if x
+            )))
+        return n
 
     def _t_contracts_pd(self, rec, mentions):
         e = _e(rec.get("extra"))
