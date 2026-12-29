@@ -281,6 +281,100 @@ def migrate_grants_amendments(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.P
     return before - after
 
 
+def contracts_amendments_fold_needed(con: duckdb.DuckDBPyConnection) -> bool:
+    """Cheap pre-check (no writes): True when the one-time fold of contract
+    amendment rows has not yet run on this database. The old shape keeps one
+    row per (contract, amendment); the folded shape keeps one row per
+    contract, so any reference number with more than one row is the old shape
+    (new-shape data never matches)."""
+    if _migration_done(con, "contracts_amendments_fold"):
+        return False
+    try:
+        return con.execute(
+            "SELECT COUNT(*) FROM ("
+            " SELECT source_ref FROM records WHERE source_id = 'contracts' AND source_ref <> '' "
+            " GROUP BY source_ref HAVING COUNT(*) > 1)"
+        ).fetchone()[0] > 0
+    except duckdb.Error:
+        return False
+
+
+def migrate_contracts_amendments(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.Path) -> int:
+    """R2-16 one-time migration: a contract arrives in the CanadaBuys files as
+    one row per amendment (the original plus each amendment), so totals
+    counted the contract once per version and summed the per-amendment
+    deltas. Fold each reference number to its latest amendment, counting the
+    contract's total value once and carrying the earlier amendments in
+    extra.amendment_history.
+
+    The fold needs the amendment number and date, which the old rows do not
+    store (they only live in the row id's hash), so the source's own CSVs
+    re-ingest the rows through the connector's folding logic. No-op when
+    already applied (marker row) or when the CSVs are not on disk (deferred,
+    retried on a later startup). Returns the number of rows folded.
+    """
+    if not contracts_amendments_fold_needed(con):
+        return 0
+    if not list(csv_dir.glob("*contractHistory*.csv")):
+        print("[migration] contracts: no local CSV, fold deferred", flush=True)
+        return 0
+    before = con.execute(
+        "SELECT COUNT(*) FROM records WHERE source_id = 'contracts'"
+    ).fetchone()[0]
+    from connectors.contracts import ContractsConnector
+
+    ContractsConnector(str(csv_dir)).ingest(con)
+    after = con.execute(
+        "SELECT COUNT(*) FROM records WHERE source_id = 'contracts'"
+    ).fetchone()[0]
+    _mark_migrated(con, "contracts_amendments_fold")
+    return before - after
+
+
+def ati_dedup_needed(con: duckdb.DuckDBPyConnection) -> bool:
+    """Cheap pre-check (no writes): True when the one-time Access to
+    Information de-duplication has not yet run. The old shape kept one row per
+    disclosure, so the same request (number, year, month, department) could
+    appear twice with whitespace variants; the deduped shape keeps one row
+    per real request."""
+    if _migration_done(con, "ati_dedup"):
+        return False
+    try:
+        return con.execute(
+            "SELECT COUNT(*) FROM ("
+            " SELECT TRIM(COALESCE(source_ref, '')) r, "
+            "        TRIM(COALESCE(json_extract_string(extra, '$.year'), '')) y, "
+            "        TRIM(COALESCE(json_extract_string(extra, '$.month'), '')) m, "
+            "        TRIM(COALESCE(json_extract_string(extra, '$.owner_org'), '')) o "
+            " FROM records WHERE source_id = 'ati' "
+            " GROUP BY r, y, m, o HAVING COUNT(*) > 1)"
+        ).fetchone()[0] > 0
+    except duckdb.Error:
+        return False
+
+
+def migrate_ati_dedup(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.Path) -> int:
+    """R2-16 one-time migration: the Access to Information source occasionally
+    re-discloses the same request with whitespace variants in the department
+    code, so the same request was kept twice. Re-ingest from the local CSV
+    through the connector's de-duplication. No-op when already applied
+    (marker row) or when the CSV is not on disk (deferred). Returns the number
+    of rows removed.
+    """
+    if not ati_dedup_needed(con):
+        return 0
+    if not (csv_dir / "ati-all.csv").exists() and not (csv_dir / "ati.csv").exists():
+        print("[migration] ati: no local CSV, dedup deferred", flush=True)
+        return 0
+    before = con.execute("SELECT COUNT(*) FROM records WHERE source_id = 'ati'").fetchone()[0]
+    from connectors.ati import AtiConnector
+
+    AtiConnector(str(csv_dir)).ingest(con)
+    after = con.execute("SELECT COUNT(*) FROM records WHERE source_id = 'ati'").fetchone()[0]
+    _mark_migrated(con, "ati_dedup")
+    return before - after
+
+
 def sources_summary(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     return con.execute(
         """

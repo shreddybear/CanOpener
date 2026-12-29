@@ -390,6 +390,30 @@ def create_app(db_path: str) -> Flask:
             print(f"[migration] grants: folded {n} amendment rows into their latest version", flush=True)
     except Exception as e:
         print(f"[migration] grants amendments failed: {type(e).__name__}: {e}", flush=True)
+    try:
+        # R2-16 one-time migration: fold contract amendment rows (each a
+        # separate version of the same contract) into their latest version,
+        # counting the contract's total value once. Re-ingests the source from
+        # its local CSVs, so it is a one-time cost when the CSVs are present;
+        # a no-op once applied.
+        n = dbmod.migrate_contracts_amendments(
+            con, pathlib.Path(db_path).parent / "sources" / "contracts"
+        )
+        if n:
+            print(f"[migration] contracts: folded {n} amendment rows into their latest version", flush=True)
+    except Exception as e:
+        print(f"[migration] contracts amendments failed: {type(e).__name__}: {e}", flush=True)
+    try:
+        # R2-16 one-time migration: the Access to Information source re-
+        # discloses some requests with whitespace variants; keep one row per
+        # real request. Re-ingests from the local CSV; a no-op once applied.
+        n = dbmod.migrate_ati_dedup(
+            con, pathlib.Path(db_path).parent / "sources" / "ati"
+        )
+        if n:
+            print(f"[migration] ati: removed {n} duplicate request rows", flush=True)
+    except Exception as e:
+        print(f"[migration] ati dedup failed: {type(e).__name__}: {e}", flush=True)
     # R2-01: keep this connection open for the life of the process (see
     # _ANCHOR). Closing it here is what used to leave the file unheld between
     # requests.

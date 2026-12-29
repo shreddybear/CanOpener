@@ -40,6 +40,14 @@ class AtiConnector(ConnectorBase):
         if not csv_path.exists():
             csv_path = p / "ati.csv"
         df = pd.read_csv(csv_path, encoding="utf-8-sig", dtype=str, keep_default_na=False, na_values=["null", ""])
+        # A request is one (number, year, month, department) — the source
+        # occasionally re-discloses the same request with whitespace variants
+        # in the department code, so trim the identity fields and keep one row
+        # per real request (R2-16).
+        for c in ("request_number", "year", "month", "owner_org"):
+            if c in df.columns:
+                df[c] = df[c].fillna("").astype(str).str.strip()
+        df = df.drop_duplicates(subset=["request_number", "year", "month", "owner_org"], keep="first")
         # materialize the frame once (with the record id precomputed) and
         # point every insert at the temp table (S6)
         con.register("ati_df", df)

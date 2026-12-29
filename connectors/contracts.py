@@ -36,26 +36,35 @@ class ContractsConnector(ConnectorBase):
         return files
 
     def load(self, con: duckdb.DuckDBPyConnection) -> None:
+        # One contract (referenceNumber) can span several CSV rows — the
+        # original plus one row per amendment — and its history is split
+        # across the fiscal-year files, so every file is loaded together and
+        # grouped once. contractAmount is the per-amendment delta (it can be
+        # negative); totalContractValue is the contract's total, repeated on
+        # every row. The kept (latest) row counts that total once; earlier
+        # amendments are carried in extra.amendment_history (R2-16).
+        frames = []
         for f in self._find_csvs():
-            self._load_file(con, f)
-
-    def _load_file(self, con: duckdb.DuckDBPyConnection, f: pathlib.Path) -> None:
-        df = pd.read_csv(
-            f,
-            encoding="utf-8-sig",
-            dtype=str,
-            keep_default_na=False,
-            na_values=["null", ""],
-            low_memory=False,
-        )
-        # materialize the frame once (with the record id precomputed) and
-        # point every insert at the temp table (S6)
+            frames.append(
+                pd.read_csv(
+                    f,
+                    encoding="utf-8-sig",
+                    dtype=str,
+                    keep_default_na=False,
+                    na_values=["null", ""],
+                    low_memory=False,
+                )
+            )
+        df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
         con.register("cb_df", df)
         try:
             con.execute(
                 """
                 CREATE TEMP TABLE cb AS
-                SELECT *, 'rec-' || substr(sha256('contracts|' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), 'row') || '|' || COALESCE(NULLIF(TRIM("amendmentNumber-numeroModification"), ''), '0')), 1, 24) AS rid
+                SELECT *,
+                       TRIM("referenceNumber-numeroReference") AS _ref,
+                       TRY_CAST(NULLIF(TRIM("amendmentNumber-numeroModification"), '') AS INTEGER) AS _am,
+                       'rec-' || substr(sha256('contracts|' || TRIM("referenceNumber-numeroReference")), 1, 24) AS rid
                 FROM cb_df
                 """
             )
@@ -67,20 +76,56 @@ class ContractsConnector(ConnectorBase):
 
         con.execute(
             """
+            CREATE TEMP TABLE cbk AS
+            SELECT cb.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY _ref
+                       ORDER BY _am DESC NULLS LAST,
+                                TRIM(COALESCE("amendmentDate-dateModification", '')) DESC,
+                                TRIM(COALESCE("publicationDate-datePublication", '')) DESC,
+                                rid
+                   ) AS rn
+            FROM cb
+            WHERE _ref <> ''
+            """
+        )
+        # every version of each contract (oldest first), so the kept row
+        # carries its own amendment history
+        con.execute(
+            """
+            CREATE TEMP TABLE cbh AS
+            SELECT k.rid,
+                   list({
+                       'amendment_number': NULLIF(TRIM(g."amendmentNumber-numeroModification"), ''),
+                       'amendment_date': NULLIF(TRIM(COALESCE(g."amendmentDate-dateModification", '')), ''),
+                       'contract_amount': NULLIF(TRIM(COALESCE(g."contractAmount-montantContrat", '')), '')::NUMERIC,
+                       'publication_date': NULLIF(TRIM(COALESCE(g."publicationDate-datePublication", '')), '')
+                   } ORDER BY g._am ASC NULLS LAST,
+                               TRIM(COALESCE(g."amendmentDate-dateModification", '')) ASC,
+                               g.rid) AS hist
+            FROM cbk k
+            JOIN cbk g ON g._ref = k._ref
+            WHERE k.rn = 1
+            GROUP BY k.rid
+            """
+        )
+
+        con.execute(
+            """
             INSERT INTO records
             SELECT
-                rid,
+                k.rid,
                 'contracts',
-                COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), ''),
+                k._ref,
                 'https://canadabuys.canada.ca/en/procurement',
                 ?,
                 ?,
                 NULLIF(TRIM("contractAwardDate-dateAttributionContrat"), '')::DATE,
                 now(),
                 ?,
-                sha256(COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), '') || '|' || COALESCE(NULLIF(TRIM("supplierLegalName-nomLegalFournisseur-eng"), ''), '') || '|' || COALESCE(NULLIF(TRIM("contractAmount-montantContrat"), ''), '')),
-                'Contract ' || COALESCE(NULLIF(TRIM("referenceNumber-numeroReference"), ''), '(n/a)') || ': ' || COALESCE(NULLIF(TRIM("title-titre-eng"), ''), '(untitled)') || ' — ' || COALESCE(NULLIF(TRIM("supplierStandardizedName-nomNormaliseFournisseur-eng"), ''), NULLIF(TRIM("supplierLegalName-nomLegalFournisseur-eng"), ''), 'unknown supplier'),
-                NULLIF(TRIM("contractAmount-montantContrat"), '')::NUMERIC,
+                sha256(k._ref || '|' || COALESCE(NULLIF(TRIM("supplierLegalName-nomLegalFournisseur-eng"), ''), '') || '|' || COALESCE(NULLIF(TRIM("totalContractValue-valeurTotaleContrat"), ''), '')),
+                'Contract ' || k._ref || ': ' || COALESCE(NULLIF(TRIM("title-titre-eng"), ''), '(untitled)') || ' — ' || COALESCE(NULLIF(TRIM("supplierStandardizedName-nomNormaliseFournisseur-eng"), ''), NULLIF(TRIM("supplierLegalName-nomLegalFournisseur-eng"), ''), 'unknown supplier'),
+                COALESCE(NULLIF(TRIM("totalContractValue-valeurTotaleContrat"), ''), NULLIF(TRIM("contractAmount-montantContrat"), ''))::NUMERIC,
                 NULLIF(TRIM("contractCurrency-contratMonnaie"), ''),
                 FALSE,
                 to_json({
@@ -92,20 +137,22 @@ class ContractsConnector(ConnectorBase):
                     'procurement_category': NULLIF(TRIM("procurementCategory-categorieApprovisionnement"), ''),
                     'unspsc_description': NULLIF(TRIM("unspscDescription-eng"), ''),
                     'supplier_city': NULLIF(TRIM("supplierAddressCity-fournisseurAdresseVille-eng"), ''),
-                    'supplier_province': NULLIF(TRIM("supplierAddressProvince-fournisseurAdresseProvince-eng"), '')
+                    'supplier_province': NULLIF(TRIM("supplierAddressProvince-fournisseurAdresseProvince-eng"), ''),
+                    'amendment_history': h.hist
                 })
-            FROM cb
-            WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
+            FROM cbk k
+            LEFT JOIN cbh h ON h.rid = k.rid
+            WHERE k.rn = 1
             """,
             [self.mirror_url or None, self.snapshot_at, self.fetch_method],
         )
 
         # Both supplier names go in — they are genuinely different strings
         # on most rows — but at most one mention per (record, norm): when the
-        # standardized and legal names normalize to the same entity (96,243
-        # rows in the 2026-12 dataset) the standardized one wins. The
-        # referenceNumber guard matches the records insert, so a row the
-        # records table skipped can never leave a mention behind.
+        # standardized and legal names normalize to the same entity the
+        # standardized one wins. Only the kept (latest) row of each contract
+        # is referenced, so a contract can never leave a mention behind more
+        # than once.
         con.execute(
             """
             INSERT INTO entity_mentions
@@ -118,16 +165,16 @@ class ContractsConnector(ConnectorBase):
                            UPPER("supplierStandardizedName-nomNormaliseFournisseur-eng") AS norm,
                            "supplierStandardizedName-nomNormaliseFournisseur-eng" AS raw,
                            0 AS pr
-                    FROM cb
-                    WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
+                    FROM cbk
+                    WHERE rn = 1
                       AND NULLIF(TRIM("supplierStandardizedName-nomNormaliseFournisseur-eng"), '') IS NOT NULL
                     UNION ALL
                     SELECT rid AS rec_id,
                            UPPER("supplierLegalName-nomLegalFournisseur-eng") AS norm,
                            "supplierLegalName-nomLegalFournisseur-eng" AS raw,
                            1 AS pr
-                    FROM cb
-                    WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
+                    FROM cbk
+                    WHERE rn = 1
                       AND NULLIF(TRIM("supplierLegalName-nomLegalFournisseur-eng"), '') IS NOT NULL
                 ) c
             ) d
@@ -139,12 +186,14 @@ class ContractsConnector(ConnectorBase):
             INSERT INTO entity_mentions
             SELECT rid,
                    NULLIF(UPPER("contractingEntityName-nomEntitContractante-eng"), ''), "contractingEntityName-nomEntitContractante-eng", 'org', 'contracting_department'
-            FROM cb
-            WHERE NULLIF(TRIM("referenceNumber-numeroReference"), '') IS NOT NULL
+            FROM cbk
+            WHERE rn = 1
               AND NULLIF(TRIM("contractingEntityName-nomEntitContractante-eng"), '') IS NOT NULL
             """
         )
         con.execute("DROP TABLE IF EXISTS cb")
+        con.execute("DROP TABLE IF EXISTS cbk")
+        con.execute("DROP TABLE IF EXISTS cbh")
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("contracts is class A (bulk); on-demand lookup not needed")
