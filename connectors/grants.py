@@ -8,6 +8,9 @@ import pandas as pd
 
 from connectors.base import ConnectorBase, SourceSpec
 
+# nothing-values the source publishes in optional fields
+_PLACEHOLDERS = ("", "None", "N/A", "null")
+
 
 class GrantsConnector(ConnectorBase):
     SPEC = SourceSpec(
@@ -31,6 +34,12 @@ class GrantsConnector(ConnectorBase):
             return f
         raise SystemExit("no grants CSV in " + str(self.dir))
 
+    @staticmethod
+    def _clean(series: pd.Series) -> pd.Series:
+        """Trim and null the placeholder values the source publishes."""
+        s = series.fillna("").astype(str).str.strip()
+        return s.mask(s.isin(_PLACEHOLDERS), "")
+
     def load(self, con: duckdb.DuckDBPyConnection) -> None:
         df = pd.read_csv(
             self._find_csv(),
@@ -47,6 +56,23 @@ class GrantsConnector(ConnectorBase):
         for p_ in parts[1:]:
             s = s + "|" + p_
         df["_key"] = s
+        # One agreement can span several CSV rows: the original plus one row
+        # per amendment, each repeating the full agreement value. A
+        # ref_number + agreement_number + recipient is one agreement, so
+        # group on that and keep only its latest version. The business
+        # number names the recipient even when its legal name changed
+        # between versions; without one, the legal name does.
+        df["_ref"] = self._clean(df["ref_number"])
+        df["_ag"] = self._clean(df["agreement_number"])
+        biz = self._clean(df["recipient_business_number"])
+        name = self._clean(df["recipient_legal_name"])
+        df["_rkey"] = "name:" + name
+        m = biz != ""
+        df.loc[m, "_rkey"] = "bin:" + biz[m]
+        df["_am"] = pd.to_numeric(
+            df["amendment_number"].fillna("").astype(str).str.strip(), errors="coerce"
+        ).fillna(-1).astype("int64")
+        df["_amdate"] = self._clean(df["amendment_date"])
         # materialize the frame once (with the record id precomputed) and
         # point every insert at the temp table (S6)
         con.register("gr_df", df)
@@ -66,9 +92,43 @@ class GrantsConnector(ConnectorBase):
 
         con.execute(
             """
+            CREATE TEMP TABLE grk AS
+            SELECT gr.*,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY _ref, _ag, _rkey
+                       ORDER BY _am DESC, _amdate DESC,
+                                TRIM(COALESCE("agreement_end_date", '')) DESC, rid
+                   ) AS rn
+            FROM gr
+            WHERE _ref <> ''
+            """
+        )
+        # every version of each agreement (oldest first), so the kept row
+        # carries its own history
+        con.execute(
+            """
+            CREATE TEMP TABLE grh AS
+            SELECT k.rid,
+                   list({
+                       'amendment_number': NULLIF(TRIM(g.amendment_number), ''),
+                       'amendment_date': NULLIF(TRIM(COALESCE(g.amendment_date, '')), ''),
+                       'recipient_legal_name': NULLIF(TRIM(COALESCE(g.recipient_legal_name, '')), ''),
+                       'agreement_value': NULLIF(TRIM(COALESCE(g.agreement_value, '')), '')::NUMERIC,
+                       'agreement_start_date': NULLIF(TRIM(COALESCE(g.agreement_start_date, '')), ''),
+                       'agreement_end_date': NULLIF(TRIM(COALESCE(g.agreement_end_date, '')), '')
+                   } ORDER BY g._am ASC, g._amdate ASC, g.rid) AS hist
+            FROM grk k
+            JOIN grk g ON g._ref = k._ref AND g._ag = k._ag AND g._rkey = k._rkey
+            WHERE k.rn = 1
+            GROUP BY k.rid
+            """
+        )
+
+        con.execute(
+            """
             INSERT INTO records
             SELECT
-                rid,
+                k.rid,
                 'grants',
                 COALESCE(NULLIF(TRIM("ref_number"), ''), ''),
                 'https://open.canada.ca/data/en/dataset/432527ab-7aac-45b5-81d6-7597107a7013',
@@ -92,6 +152,7 @@ class GrantsConnector(ConnectorBase):
                     'additional_information': NULLIF(TRIM("additional_information_en"), ''),
                     'agreement_number': NULLIF(TRIM("agreement_number"), ''),
                     'amendment_number': NULLIF(TRIM("amendment_number"), ''),
+                    'amendment_date': NULLIF(TRIM(COALESCE("amendment_date", '')), ''),
                     'agreement_end_date': NULLIF(TRIM("agreement_end_date"), ''),
                     'owner_org_title': NULLIF(TRIM("owner_org_title"), ''),
                     'recipient_country': NULLIF(TRIM("recipient_country"), ''),
@@ -99,10 +160,12 @@ class GrantsConnector(ConnectorBase):
                     'recipient_city': NULLIF(TRIM("recipient_city"), ''),
                     'recipient_postal': NULLIF(TRIM("recipient_postal_code"), ''),
                     'federal_riding': NULLIF(TRIM("federal_riding_name_en"), ''),
-                    'naics': NULLIF(TRIM("naics_identifier"), '')
+                    'naics': NULLIF(TRIM("naics_identifier"), ''),
+                    'amendment_history': h.hist
                 })
-            FROM gr
-            WHERE NULLIF(TRIM("ref_number"), '') IS NOT NULL
+            FROM grk k
+            LEFT JOIN grh h ON h.rid = k.rid
+            WHERE k.rn = 1
             """,
             [self.mirror_url or None, self.snapshot_at, self.fetch_method],
         )
@@ -112,8 +175,8 @@ class GrantsConnector(ConnectorBase):
             INSERT INTO entity_mentions
             SELECT rid,
                    NULLIF(UPPER(split_part("recipient_legal_name", '|', 1)), ''), split_part("recipient_legal_name", '|', 1), 'org', 'recipient'
-            FROM gr
-            WHERE NULLIF(TRIM("recipient_legal_name"), '') IS NOT NULL
+            FROM grk
+            WHERE rn = 1 AND NULLIF(TRIM("recipient_legal_name"), '') IS NOT NULL
             """
         )
         con.execute(
@@ -121,11 +184,13 @@ class GrantsConnector(ConnectorBase):
             INSERT INTO entity_mentions
             SELECT rid,
                    NULLIF(UPPER("owner_org_title"), ''), "owner_org_title", 'org', 'granting_department'
-            FROM gr
-            WHERE NULLIF(TRIM("owner_org_title"), '') IS NOT NULL
+            FROM grk
+            WHERE rn = 1 AND NULLIF(TRIM("owner_org_title"), '') IS NOT NULL
             """
         )
         con.execute("DROP TABLE IF EXISTS gr")
+        con.execute("DROP TABLE IF EXISTS grk")
+        con.execute("DROP TABLE IF EXISTS grh")
 
     def lookup(self, dsl: dict):
         raise NotImplementedError("grants is class A (bulk); on-demand lookup not needed")

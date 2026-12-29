@@ -207,6 +207,80 @@ def migrate_briefing_rekey(con: duckdb.DuckDBPyConnection) -> int:
         con.execute("DROP TABLE IF EXISTS _bn_map")
 
 
+def _migration_done(con: duckdb.DuckDBPyConnection, name: str) -> bool:
+    try:
+        return con.execute(
+            "SELECT COUNT(*) FROM schema_migrations WHERE name = ?", [name]
+        ).fetchone()[0] > 0
+    except duckdb.Error:
+        return False
+
+
+def _mark_migrated(con: duckdb.DuckDBPyConnection, name: str) -> None:
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations "
+        "(name VARCHAR PRIMARY KEY, applied_at TIMESTAMP WITH TIME ZONE DEFAULT now())"
+    )
+    with WRITE_LOCK:
+        con.execute("INSERT INTO schema_migrations (name) VALUES (?)", [name])
+
+
+def grants_amendments_fold_needed(con: duckdb.DuckDBPyConnection) -> bool:
+    """Cheap pre-check (no writes): True when the one-time fold of grant
+    amendment rows has not yet run on this database."""
+    if _migration_done(con, "grants_amendments_fold"):
+        return False
+    # old shape: amendment chains with no history stored. New-shape data
+    # (folded rows carry amendment_history) never matches, so a database
+    # ingested after the change does not re-trigger the migration.
+    try:
+        return con.execute(
+            "SELECT COUNT(*) FROM ("
+            " SELECT source_ref FROM records WHERE source_id = 'grants' AND source_ref <> '' "
+            " GROUP BY source_ref "
+            " HAVING COUNT(*) > 1"
+            "   AND COUNT(DISTINCT json_extract_string(extra, '$.amendment_number')) > 1"
+            "   AND SUM(CASE WHEN json_extract_string(extra, '$.amendment_history') IS NOT NULL"
+            "                THEN 1 ELSE 0 END) = 0"
+            ")"
+        ).fetchone()[0] > 0
+    except duckdb.Error:
+        return False
+
+
+def migrate_grants_amendments(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.Path) -> int:
+    """R2-15 one-time migration: an amended grant agreement arrives in the
+    source CSV as several rows (the original plus one row per amendment),
+    each repeating the full agreement value, so totals counted the
+    agreement once per version. Fold each (ref, agreement, recipient)
+    group to its latest version, carrying the earlier versions in
+    extra.amendment_history.
+
+    The fold needs the recipient business number, which the old rows do
+    not store, so the source's own CSV re-ingests the rows through the
+    connector's folding logic. No-op when already applied (marker row) or
+    when the CSV is not on disk (deferred, retried on a later startup).
+    Returns the number of rows folded (0 when nothing changed).
+    """
+    if not grants_amendments_fold_needed(con):
+        return 0
+    csvs = list(csv_dir.glob("grants*.csv"))
+    if not csvs:
+        print("[migration] grants amendments: no local CSV, fold deferred", flush=True)
+        return 0
+    before = con.execute(
+        "SELECT COUNT(*) FROM records WHERE source_id = 'grants'"
+    ).fetchone()[0]
+    from connectors.grants import GrantsConnector
+
+    GrantsConnector(str(csv_dir)).ingest(con)
+    after = con.execute(
+        "SELECT COUNT(*) FROM records WHERE source_id = 'grants'"
+    ).fetchone()[0]
+    _mark_migrated(con, "grants_amendments_fold")
+    return before - after
+
+
 def sources_summary(con: duckdb.DuckDBPyConnection) -> list[tuple]:
     return con.execute(
         """

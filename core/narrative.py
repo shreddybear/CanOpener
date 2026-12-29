@@ -164,6 +164,12 @@ class NarrativeProvider:
 class DeterministicProvider(NarrativeProvider):
     name = "deterministic"
 
+    # extra keys the source builder renders itself, kept out of the
+    # generic detail pass
+    SELF_RENDERED = {
+        "grants": ("amendment_history",),
+    }
+
     # verbatim text carried into the report, per source: (HEADING, extra key)
     VERBATIM = {
         "grants": [
@@ -188,7 +194,7 @@ class DeterministicProvider(NarrativeProvider):
         fn = getattr(self, "_t_" + sid.replace("-", "_"), None)
         n = fn(rec, mentions) if callable(fn) else self._t_default(rec, mentions)
         extra = _e(rec.get("extra"))
-        used = {key for _, key in self.VERBATIM.get(sid, [])}
+        used = {key for _, key in self.VERBATIM.get(sid, [])} | set(self.SELF_RENDERED.get(sid, ()))
         for heading, key in self.VERBATIM.get(sid, []):
             v = _text(extra.get(key))
             if v and v not in (n.lead or ""):
@@ -247,7 +253,7 @@ class DeterministicProvider(NarrativeProvider):
             f"gave {recip}" if recip else "gave a recipient",
             f"{amount} under {e['program']}" if e.get("program") else (amount or "an award"),
         ])
-        return Narrative(
+        n = Narrative(
             lead=lead,
             facts=_f(DATE=_date(rec.get("record_date")),
                      RECIPIENT_TYPE=e.get("recipient_type"),
@@ -256,6 +262,29 @@ class DeterministicProvider(NarrativeProvider):
                      AGREEMENT_END=_date(e.get("agreement_end_date")),
                      COUNTRY=e.get("recipient_country")),
         )
+        hist = e.get("amendment_history") or []
+        if len(hist) > 1:
+            last = hist[-1]
+            n.facts.append(("AMENDED", " ".join(
+                x for x in [
+                    f"{len(hist) - 1} time" + ("" if len(hist) - 1 == 1 else "s"),
+                    f"last on {_date(last.get('amendment_date'))}" if _date(last.get("amendment_date")) else "",
+                ] if x
+            )))
+            lines = []
+            for h in hist:
+                label = (f"Amendment {h.get('amendment_number')}"
+                         if h.get("amendment_number") not in (None, "", "0") else "Original")
+                bits = [x for x in [
+                    _date(h.get("amendment_date")) or _date(h.get("agreement_start_date")),
+                    _money(h.get("agreement_value")),
+                    f"ends {_date(h.get('agreement_end_date'))}" if _date(h.get("agreement_end_date")) else "",
+                ] if x]
+                if bits:
+                    lines.append(f"{label}: " + ", ".join(bits))
+            if lines:
+                n.details.append(("AMENDMENT HISTORY", "  ".join(lines)))
+        return n
 
     def _t_contracts(self, rec, mentions):
         e = _e(rec.get("extra"))

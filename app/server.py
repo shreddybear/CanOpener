@@ -378,6 +378,18 @@ def create_app(db_path: str) -> Flask:
         # a failed rekey must be visible, not swallowed: the database would
         # otherwise keep its old ids silently
         print(f"[migration] briefing_notes rekey failed: {type(e).__name__}: {e}", flush=True)
+    try:
+        # R2-15 one-time migration: fold grant amendment rows (each repeats
+        # the full agreement value) into their latest version. Re-ingests
+        # the source from its local CSV, so it is a minutes-scale one-time
+        # cost when the CSV is present; a no-op once applied.
+        n = dbmod.migrate_grants_amendments(
+            con, pathlib.Path(db_path).parent / "sources" / "grants"
+        )
+        if n:
+            print(f"[migration] grants: folded {n} amendment rows into their latest version", flush=True)
+    except Exception as e:
+        print(f"[migration] grants amendments failed: {type(e).__name__}: {e}", flush=True)
     # R2-01: keep this connection open for the life of the process (see
     # _ANCHOR). Closing it here is what used to leave the file unheld between
     # requests.

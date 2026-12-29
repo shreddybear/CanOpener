@@ -546,8 +546,13 @@ $("btn-preset").addEventListener("click", async () => {
 /* ---------- record drawer ---------- */
 async function openRecord(id) {
   const r = await api("/api/record/" + id);
-  const extra = Object.entries(r.extra || {}).filter(([, v]) => v != null && v !== "").map(([k, v]) =>
+  const hist = Array.isArray(r.extra?.amendment_history) ? r.extra.amendment_history : null;
+  const extra = Object.entries(r.extra || {}).filter(([k, v]) => v != null && v !== "" && k !== "amendment_history").map(([k, v]) =>
     `<span class="k">${esc(k.replace(/_/g, " "))}</span><span class="v">${Array.isArray(v) ? esc(v.join(", ")) : esc(v)}</span>`).join("");
+  const histHtml = hist ? `<h3>Amendment history</h3><div class="kv">${hist.map(h =>
+    `<span class="k">${esc(String(h.amendment_number) === "0" || h.amendment_number == null ? "Original" : "Amendment " + h.amendment_number)}</span>
+     <span class="v mono">${esc(h.amendment_date || h.agreement_start_date || "—")}${h.agreement_value != null ? ` · $${fmtMoney(h.agreement_value)}` : ""}${h.agreement_end_date ? ` · ends ${esc(h.agreement_end_date)}` : ""}</span>`
+  ).join("")}</div>` : "";
   $("drawer").innerHTML = `
     <button class="close" id="dr-close">✕</button>
     <div style="margin-bottom:6px"><span class="badge src-${esc(r.source_id)}">${esc(r.source_id)}</span>
@@ -561,6 +566,7 @@ async function openRecord(id) {
       ${r.amount != null ? `<span class="k">Amount</span><span class="v mono">$${fmtMoney(r.amount)} ${esc(r.currency || "")}</span>` : ""}
       <span class="k">Source ref</span><span class="v mono">${esc(r.source_ref || "—")}</span>
     </div>
+    ${histHtml}
     ${r.mentions?.length ? `<h3>Entities</h3><div>${r.mentions.map((m) =>
       `<span class="badge entlink" data-ent="${esc(m.entity_raw)}" style="margin:2px 4px 2px 0">${esc(m.entity_raw)} <span class="dim">[${esc(m.role || m.entity_type)}]</span></span>`).join("")}</div>` : ""}
     ${extra ? `<h3>Details</h3><div class="kv">${extra}</div>` : ""}
