@@ -34,9 +34,9 @@
   --acc-soft: #1e3a66;
   --acc-soft-line: #2f5488;
   --acc-soft-text: #d6e4ff;
-  --bg-deco: url("img/flag-cpc.png");
-  --bg-deco-size: 132vw auto;
-  --bg-deco-opacity: .055;
+  --bg-deco: radial-gradient(75% 62% at 50% 10%, var(--acc) 0%, transparent 72%);
+  --bg-deco-size: 100% 100%;
+  --bg-deco-opacity: .12;
 }
 :root[data-theme="liberal"] {
   /* Liberal red */
@@ -54,9 +54,9 @@
   --acc-soft: #571d17;
   --acc-soft-line: #8a332a;
   --acc-soft-text: #ffe0dc;
-  --bg-deco: url("img/flag-liberal.png");
-  --bg-deco-size: 132vw auto;
-  --bg-deco-opacity: .05;
+  --bg-deco: radial-gradient(75% 62% at 50% 10%, var(--acc) 0%, transparent 72%);
+  --bg-deco-size: 100% 100%;
+  --bg-deco-opacity: .12;
 }
 * { box-sizing: border-box; }
 html { background: var(--bg); transition: background-color .3s ease; }

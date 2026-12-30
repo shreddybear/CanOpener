@@ -1,7 +1,7 @@
 /* CanOpener report — a pumped-out government record report.
    Canvas-rendered "official sheet of record": paper sheet, ink + flag-red
    accents, masthead with a date stamp, identity strip, rule-separated
-   sections, provenance stamp, footer with the theme flag. Zoom, highlight
+    sections, provenance stamp, footer with the theme colour. Zoom, highlight
    (rectangle/circle/color/undo/clear), layout modes (Balanced / Who / Money /
    Evidence — modes reorder + emphasize, non-focus sections fade), copy image,
    copy as text, export PNG. No external libraries. */
@@ -705,10 +705,16 @@
     ctx.textAlign = "right";
     ctx.fillText(stamp, M + w0 - 38, y + 22);
     ctx.textAlign = "left";
-    if (flagImg && flagImg.complete) {
-      const fw = flagAr >= 2 ? 34 : 30;
-      ctx.drawImage(flagImg, M + w0 - fw, y + 8, fw, fw / flagAr);
+    ctx.save();
+    ctx.fillStyle = flagColor();
+    if (ctx.roundRect) {
+      ctx.beginPath();
+      ctx.roundRect(M + w0 - 34, y + 11, 34, 14, 4);
+      ctx.fill();
+    } else {
+      ctx.fillRect(M + w0 - 34, y + 11, 34, 14);
     }
+    ctx.restore();
   }
 
   function drawShapes(ctx) {
@@ -800,12 +806,12 @@
 
   /* ---------- modal ---------- */
 
-  // [url, width/height aspect] per theme — the footer flag
-  function flagSpec() {
+  // theme colour for the footer swatch (plain colour, no flag art)
+  function flagColor() {
     const t = document.documentElement.dataset.theme || "canada";
-    if (t === "liberal") return ["img/flag-liberal.png", 1086 / 724];
-    if (t === "cpc") return ["img/flag-cpc.png", 1086 / 724];
-    return ["img/flag.webp", 2];
+    if (t === "liberal") return "#ef5f52";
+    if (t === "cpc") return "#6a97e8";
+    return "#58aaff";
   }
 
   function open(rec) {
@@ -821,26 +827,13 @@
     cacheValid = false;
     $("reportmodal").classList.remove("hidden");
     document.querySelectorAll("#reportmodal [data-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mode === st.mode));
-    const [url, ar] = flagSpec();
-    if (!flagImg || flagUrl0 !== url) {
-      flagUrl0 = url;
-      flagAr = ar;
-      flagImg = new Image();
-      flagImg.onload = () => { invalidReportCache(); render(); };
-      flagImg.src = url;
-    }
     render();
   }
-
-  let flagUrl0 = null;
-  let flagAr = 2;
-  let flagImg = null;
 
   function close() { $("reportmodal").classList.add("hidden"); st = null; }
 
   function retheme() {
     if (!st) return;
-    flagImg = null;
     open(st.rec);
   }
 
