@@ -112,10 +112,9 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
     # quarter. Re-derive the same fold the connector applies, independently. A
     # group folds to its most recent reporting period when it is one contract:
     # constant original_value (within $1), or no original_value but exactly one
-    # contract_date across all rows. Amount: (b) = original_value +
-    # SUM(amendment_value) when the group carries its Contract row
-    # (instrument_type 'C'), else (a) = the surviving row's contract_value.
-    # Placeholder procurement ids are never folded.
+    # contract_date across all rows. Amount: always (a) = the surviving row's
+    # contract_value (the original+amendments figure is stored in the DB but is
+    # not used as the amount). Placeholder procurement ids are never folded.
     import re
 
     df = _read_csv(src / "contracts.csv")
@@ -164,14 +163,7 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
             (agg["has_original"] & ((agg["omax"] - agg["omin"]) <= 1.0))
             | (~agg["has_original"] & (agg["ndates_ne"] == 1))
         )
-        mc = multi.dropna(subset=["ov"]).groupby(["gk", "ov"]).size().reset_index(name="c")
-        mc = mc.sort_values(["gk", "c", "ov"], ascending=[True, False, True]).drop_duplicates("gk", keep="first")
-        mode_ov = dict(zip(mc["gk"], mc["ov"]))
         fold = agg[agg["fold"]]
-        fomap = {
-            g: (mode_ov.get(g, float("nan")), av, bool(hc), bool(ho))
-            for g, av, hc, ho in zip(fold["gk"], fold["avsum"], fold["hasC"], fold["has_original"])
-        }
         surv = (
             multi.sort_values(["py", "pq", "ps", "ref"], kind="mergesort")
             .groupby("gk")
@@ -180,13 +172,9 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
         surv = surv[surv["gk"].isin(set(fold["gk"]))]
         surv_amt = {}
         for idx, s in surv.iterrows():
-            ov_mode, avsum, hasC, has_original = fomap[s["gk"]]
             a = s["cv"]
-            b = round(float(ov_mode) + float(avsum), 2) if has_original else float("nan")
-            if has_original and hasC:
-                amount = b if pd.notna(b) else (a if pd.notna(a) else 0.0)
-            else:
-                amount = a if pd.notna(a) else (b if pd.notna(b) else 0.0)
+            # the amount is always (a) — the surviving row's contract_value
+            amount = a if pd.notna(a) else 0.0
             if not pd.notna(amount):
                 amount = 0.0
             surv_amt[idx] = round(float(amount), 2)

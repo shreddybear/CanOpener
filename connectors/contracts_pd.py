@@ -45,12 +45,15 @@ class ContractsPDConnector(ConnectorBase):
         original_value but exactly one contract_date on every row. Otherwise the
         shared id hides unrelated contracts and it is left unfolded.
 
-        Amount rule: (a) = the surviving row's contract_value; (b) = original_value
-        + SUM(amendment_value). If the group contains its original Contract row
-        (instrument_type 'C') the amount is (b); if it has only Amendment rows (no
-        'C') the amount is (a). Both figures and a 'department_figures_disagree'
-        flag are stored on every folded record. Placeholder procurement ids (empty,
-        NULL, N/A, NA, 0, 1, all-#, Acquisition Card) are never folded.
+        Amount rule: the amount is always (a) — the surviving row's
+        contract_value. (b) = original_value + SUM(amendment_value) is stored
+        alongside for comparison, never used as the amount. A
+        'department_figures_disagree' flag marks records where (a) and (b) differ
+        by more than $1; a 'possible_keying_error' flag marks groups where one
+        row's contract_value is more than 100x the median of the group's other
+        rows (a keying error leaves one row wildly off the rest). Placeholder
+        procurement ids (empty, NULL, N/A, NA, 0, 1, all-#, Acquisition Card) are
+        never folded.
         """
         d = df.copy()
         d["cv"] = pd.to_numeric(d["contract_value"], errors="coerce")
@@ -91,6 +94,7 @@ class ContractsPDConnector(ConnectorBase):
         d["fold_amend_sum"] = float("nan")
         d["fold_rule"] = ""
         d["fold_disagree"] = False
+        d["fold_keying"] = False
 
         _helper = ["cv", "ov", "av", "_pid", "_dept", "_ref", "_cd", "_it", "_ph", "_py", "_pq", "_ps", "_gkey"]
 
@@ -103,8 +107,8 @@ class ContractsPDConnector(ConnectorBase):
         if multi.empty:
             return _clean(d)
 
-        m2 = multi.assign(_cdne=(multi["_cd"] != ""), _isc=(multi["_it"] == "C").astype(int))
-        agg = m2.groupby("_gkey").agg(size=("_ref", "size"), ov_min=("ov", "min"), ov_max=("ov", "max"), ov_cnt=("ov", "count"), hasC=("_isc", "sum")).reset_index()
+        m2 = multi.assign(_cdne=(multi["_cd"] != ""))
+        agg = m2.groupby("_gkey").agg(size=("_ref", "size"), ov_min=("ov", "min"), ov_max=("ov", "max"), ov_cnt=("ov", "count")).reset_index()
         agg["av_sum"] = agg["_gkey"].map(m2.assign(_av0=m2["av"].fillna(0)).groupby("_gkey")["_av0"].sum())
         agg["ndates_ne"] = agg["_gkey"].map(m2[m2["_cdne"]].groupby("_gkey")["_cd"].nunique())
         agg["has_original"] = agg["ov_cnt"] >= 1
@@ -128,21 +132,38 @@ class ContractsPDConnector(ConnectorBase):
         )
         surv = surv[surv["_gkey"].isin(foldable_gkeys)]
         fi_map = {
-            row["_gkey"]: (row["ov_mode"], row["av_sum"], int(row["size"]), bool(row["has_original"]), int(row["hasC"]))
+            row["_gkey"]: (row["ov_mode"], row["av_sum"], int(row["size"]), bool(row["has_original"]))
             for _, row in foldable.iterrows()
         }
 
-        fold_amt, fold_a, fold_b, fold_ov, fold_as, fold_rows, fold_rule, fold_disagree = {}, {}, {}, {}, {}, {}, {}, {}
+        # keying-error probe per group: one row's contract_value more than 100x
+        # the median of the group's other rows. Compared against the median of
+        # the *other* rows so a single wildly-off row is caught even in a 2-row
+        # group (the whole-group median would be pulled toward it).
+        import numpy as _np
+
+        keying = {}
+        for gk, grp in multi[multi["_gkey"].isin(foldable_gkeys)].groupby("_gkey"):
+            cv = grp["cv"].dropna().tolist()
+            flag = False
+            for i, x in enumerate(cv):
+                if len(cv) < 2:
+                    break
+                rest = cv[:i] + cv[i + 1:]
+                m = float(_np.median(rest))
+                if m > 0 and x > 100 * m:
+                    flag = True
+                    break
+            keying[gk] = flag
+
+        fold_amt, fold_a, fold_b, fold_ov, fold_as, fold_rows, fold_rule, fold_disagree, fold_keying = {}, {}, {}, {}, {}, {}, {}, {}, {}
         for idx, srow in surv.iterrows():
-            ov_mode, av_sum, size, has_original, hasC = fi_map[srow["_gkey"]]
+            ov_mode, av_sum, size, has_original = fi_map[srow["_gkey"]]
             a = srow["cv"]
             b = round(float(ov_mode) + float(av_sum), 2) if has_original else float("nan")
-            if has_original and hasC:
-                amount = b if pd.notna(b) else (a if pd.notna(a) else 0.0)
-                rule = "orig_plus_amendments"
-            else:
-                amount = a if pd.notna(a) else (b if pd.notna(b) else 0.0)
-                rule = "latest_contract_value"
+            # the amount is always (a) — the latest reported contract_value;
+            # (b) is stored alongside for comparison, never used
+            amount = a if pd.notna(a) else 0.0
             if not pd.notna(amount):
                 amount = 0.0
             fold_amt[idx] = round(float(amount), 2)
@@ -151,8 +172,9 @@ class ContractsPDConnector(ConnectorBase):
             fold_ov[idx] = float(ov_mode) if has_original else float("nan")
             fold_as[idx] = round(float(av_sum), 2)
             fold_rows[idx] = size
-            fold_rule[idx] = rule
+            fold_rule[idx] = "latest_contract_value"
             fold_disagree[idx] = bool(pd.notna(a) and pd.notna(b) and abs(a - b) > 1.0)
+            fold_keying[idx] = bool(keying.get(srow["_gkey"], False))
 
         d.loc[list(fold_amt), "fold_amount"] = pd.Series(fold_amt, dtype=float)
         d.loc[list(fold_a), "fold_a"] = pd.Series(fold_a, dtype=float)
@@ -162,6 +184,7 @@ class ContractsPDConnector(ConnectorBase):
         d.loc[list(fold_rows), "fold_rows"] = pd.Series(fold_rows, dtype=int)
         d.loc[list(fold_rule), "fold_rule"] = pd.Series(fold_rule)
         d.loc[list(fold_disagree), "fold_disagree"] = pd.Series(fold_disagree, dtype=bool)
+        d.loc[list(fold_keying), "fold_keying"] = pd.Series(fold_keying, dtype=bool)
 
         drop = multi[multi["_gkey"].isin(foldable_gkeys)].index.difference(surv.index)
         return _clean(d.drop(index=list(drop)))
@@ -233,7 +256,8 @@ class ContractsPDConnector(ConnectorBase):
                     'latest_contract_value': CASE WHEN "fold_rows" > 1 THEN "fold_a" END,
                     'orig_plus_amendments': CASE WHEN "fold_rows" > 1 THEN "fold_b" END,
                     'amount_rule': CASE WHEN "fold_rows" > 1 THEN "fold_rule" END,
-                    'department_figures_disagree': CASE WHEN "fold_rows" > 1 THEN "fold_disagree" ELSE FALSE END
+                    'department_figures_disagree': CASE WHEN "fold_rows" > 1 THEN "fold_disagree" ELSE FALSE END,
+                    'possible_keying_error': "fold_keying"
                 })
             FROM cprd
             WHERE NULLIF(TRIM("reference_number"), '') IS NOT NULL
