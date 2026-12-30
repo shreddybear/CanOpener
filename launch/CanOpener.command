@@ -37,10 +37,12 @@ fetch_app() {
   [ -f "$dest/app.py" ]
 }
 
-# The app lives beside this file when we are a full copy; otherwise we fetch it
-# once, into a .canopener folder next to this file.
-appdir="$dir"
-if [ ! -f "$dir/app.py" ]; then
+# The launchers live in launch/; the app lives in the parent directory when we
+# are a full copy, otherwise we fetch it once, into a .canopener folder next to
+# the launchers.
+root="$dir/.."
+appdir="$root"
+if [ ! -f "$root/app.py" ]; then
   appdir="$dir/.canopener"
   if [ ! -f "$appdir/app.py" ]; then
     echo "First run: fetching CanOpener from GitHub (one-time)..."
@@ -66,7 +68,7 @@ PY="$(find_python)" || {
   echo
   echo "  1. Download the installer:  https://www.python.org/downloads/macos/"
   echo "  2. Install it (click through the wizard)."
-  echo "  3. Double-click CanOpener.command again."
+  echo "  3. Double-click this launcher again."
   pause
   exit 1
 }
@@ -75,7 +77,7 @@ export PYTHON_BIN="$PY"
 if [ ! -x .venv/bin/python ]; then
   echo "Setting up CanOpener (a minute or two, you will see progress)..."
   echo
-  ./install.sh || { echo; echo "Setup failed - fix the message above, then double-click again."; pause; exit 1; }
+  ./launch/install.sh || { echo; echo "Setup failed - fix the message above, then double-click again."; pause; exit 1; }
   echo
 fi
 

@@ -46,7 +46,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pywebview pythonnet pyinstaller
+          python -m pip install -r requirements/requirements.txt pywebview pythonnet pyinstaller
       - name: PyInstaller (onedir)
         env:
           CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
@@ -80,7 +80,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pywebview pyinstaller
+          python -m pip install -r requirements/requirements.txt pywebview pyinstaller
       - name: App icon (.icns)
         run: |
           set -e
@@ -128,7 +128,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pywebview pyinstaller
+          python -m pip install -r requirements/requirements.txt pywebview pyinstaller
       - name: App icon (.icns)
         run: |
           set -e
@@ -176,7 +176,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt -r requirements-window.txt pyinstaller
+          python -m pip install -r requirements/requirements.txt -r requirements/requirements-window.txt pyinstaller
       - name: PyInstaller (onedir, Qt backend)
         env:
           CANOPENER_VERSION: ${{ needs.meta.outputs.version4 }}
@@ -256,7 +256,7 @@ jobs:
           - **CanOpener-windows-x64-setup.exe** — Windows 10/11 (x64), per-user install, no admin rights
           - **CanOpener-macos-arm64.dmg** — Apple Silicon — **CanOpener-macos-x86_64.dmg** — Intel
           - **CanOpener-x86_64.AppImage** — Linux x86_64 (self-contained, bundles its own Qt runtime)
-          - **CanOpener-${{ needs.meta.outputs.tag }}.zip** — the source, for the install.sh / install.bat route
+          - **CanOpener-${{ needs.meta.outputs.tag }}.zip** — the source, for the launch/install.sh / launch/install.bat route
 
           The installers carry the app only, not the data: after first launch
           the app asks how you want to get the data (full bundle, per-source

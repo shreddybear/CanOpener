@@ -17,7 +17,7 @@ reviewed by a human before it merges; that's the whole quality gate.
 ## Getting running
 
 ```bash
-./install.sh            # macOS / Linux        (install.bat on Windows)
+./launch/install.sh     # macOS / Linux        (launch/install.bat on Windows)
 . .venv/bin/activate    # .venv\Scripts\activate on Windows
 python app.py           # opens the app window
 ```

@@ -54,7 +54,7 @@ def _preload_minizip() -> None:
     except OSError:
         pass
     candidates = [
-        ROOT / "runtime" / "libminizip" / "libminizip.so.1",
+        ROOT / "packaging" / "runtime" / "libminizip" / "libminizip.so.1",
         pathlib.Path("/snap/gnome-46-2404/current/usr/lib/aarch64-linux-gnu/libminizip.so.1"),
     ]
     for c in candidates:

@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" width="220" alt="CanOpener — a Canadian-flag can, tab pulled"></p>
+<p align="center"><img src="packaging/assets/logo.png" width="220" alt="CanOpener — a Canadian-flag can, tab pulled"></p>
 
 # CanOpener
 
@@ -17,9 +17,9 @@ needed for day-to-day use.
 
 | You're on | This one file |
 |---|---|
-| **macOS** | `CanOpener.command` |
-| **Windows** | `CanOpener.bat` |
-| **Linux** | `CanOpener.sh` |
+| **macOS** | `launch/CanOpener.command` |
+| **Windows** | `launch/CanOpener.bat` |
+| **Linux** | `launch/CanOpener.sh` |
 
 Get it from the [repo](https://github.com/shreddybear/CanOpener) — open the
 file in your browser and download it (advanced: `git clone` the whole repo and
@@ -31,7 +31,7 @@ use the launcher inside it). Put the file anywhere; the Desktop works.
 |---|---|
 | **macOS** | Double-click (first time: right-click → **Open**) |
 | **Windows** | Double-click |
-| **Linux** | `chmod +x CanOpener.sh` once, then double-click (or `./CanOpener.sh`) |
+| **Linux** | `chmod +x launch/CanOpener.sh` once, then double-click (or `./launch/CanOpener.sh`) |
 
 The first run needs **Python 3.10+** and an internet connection. If Python is
 missing, the launcher tells you exactly how to get it (macOS/Windows: the
@@ -92,7 +92,7 @@ publishes ready-to-run builds — no Python, no git, no launcher:
 | **macOS** (Apple Silicon) | `CanOpener-macos-arm64.dmg` — drag to Applications |
 | **macOS** (Intel) | `CanOpener-macos-x86_64.dmg` — drag to Applications |
 | **Linux** x86_64 | `CanOpener-x86_64.AppImage` — `chmod +x` once, then run |
-| any OS | `CanOpener-<date>.zip` — the source, for the `install.sh` / `install.bat` route |
+| any OS | `CanOpener-<date>.zip` — the source, for the `launch/install.sh` / `launch/install.bat` route |
 
 The installers carry the app, not the data: first launch opens the same Data
 screen as above (per-source prebuilt / official / live-only).
@@ -117,13 +117,13 @@ AppImage is self-contained (it bundles its own Qt runtime; the
 
 ## Desktop window (default) and `--server`
 
-The launchers (`CanOpener.command` / `CanOpener.bat` / `CanOpener.sh`) just
-find Python, run `install.sh`/`install.bat` once, then start the window —
+The launchers (`launch/CanOpener.command` / `launch/CanOpener.bat` / `launch/CanOpener.sh`) just
+find Python, run `launch/install.sh`/`launch/install.bat` once, then start the window —
 which is the same as:
 
 - **`python app.py`** (or `--window`) — opens the CanOpener window. Backend:
   pywebview — Qt WebEngine on Linux (a copy of `libminizip` is vendored
-  under `runtime/libminizip/` for Linux systems missing it), the system
+  under `packaging/runtime/libminizip/` for Linux systems missing it), the system
   webview on macOS and Windows. If a server is already
   running on `127.0.0.1:8321`, the window just attaches to it.
 - **`python app.py --server`** — headless server bound to the LAN (see
@@ -133,12 +133,12 @@ which is the same as:
 ## Prefer the terminal?
 
 ```bash
-./install.sh                # macOS / Linux        (install.bat on Windows)
+./launch/install.sh         # macOS / Linux        (launch/install.bat on Windows)
 . .venv/bin/activate        # .venv\Scripts\activate on Windows
 python app.py
 ```
 
-`install.sh --full` also downloads every auto-downloadable source;
+`launch/install.sh --full` also downloads every auto-downloadable source;
 `--no-window` skips the window libraries; `--desktop` registers the Linux
 app-menu entry.
 
@@ -338,11 +338,11 @@ Note: the web app and the CLI can't open the database at the same time
 ## How it's built
 
 ```
-CanOpener.command    double-click launcher (macOS)
-CanOpener.bat        double-click launcher (Windows)
-CanOpener.sh         double-click / menu launcher (Linux)
-install.sh           one-command install, macOS / Linux (--full, --no-window, --desktop)
-install.bat          one-command install, Windows
+launch/CanOpener.command  double-click launcher (macOS)
+launch/CanOpener.bat      double-click launcher (Windows)
+launch/CanOpener.sh       double-click / menu launcher (Linux)
+launch/install.sh         one-command install, macOS / Linux (--full, --no-window, --desktop)
+launch/install.bat        one-command install, Windows
 canopy.py            CLI entry (search / retention / ingest / setup)
 app.py               web app entry (python app.py)
 desktop.py           entry point for the packaged builds (.exe/.app/AppImage) —
@@ -386,7 +386,7 @@ CanOpener was built by an **AI coding agent (OpenCode) running on a local
 machine** — the model runs on-device, nothing was uploaded to any
 service. Contributions follow the same rule: reviewed before merging,
 licensed the moment they're proposed, no signatures (see
-`CONTRIBUTING.md`).
+`.github/CONTRIBUTING.md`).
 
 Everything is auditable:
 
@@ -441,5 +441,5 @@ local.
 ## Docs
 
 - `LICENSE` — MIT (perpetual, irrevocable; zero author liability)
-- `CONTRIBUTING.md` — how to run it, what a good PR looks like, no-CLA rule
+- `.github/CONTRIBUTING.md` — how to run it, what a good PR looks like, no-CLA rule
 - `docs/runbooks/dev-env.md` — environment + usage

@@ -1,10 +1,10 @@
 @echo off
 rem CanOpener - one-command install (Windows)
-rem Usage: install.bat             (installs app + desktop window)
-rem        install.bat --full      (also downloads every auto-downloadable source)
-rem (The CanOpener.bat launcher calls this automatically on first run -
+rem Usage: launch\install.bat             (installs app + desktop window)
+rem        launch\install.bat --full      (also downloads every auto-downloadable source)
+rem (The launch\CanOpener.bat launcher calls this automatically on first run -
 rem  you only need to run it yourself if you like terminals.)
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 set "PYCMD=%PYTHON_BIN%"
 if not defined PYCMD (
@@ -40,7 +40,7 @@ python -m pip install --upgrade pip
 echo.
 echo ==^> 3/5 Installing the data + web dependencies (duckdb, flask, pandas, zstandard)
 echo      This downloads a few hundred MB of wheels - the long step, a few minutes.
-python -m pip install -r requirements.txt
+python -m pip install -r requirements/requirements.txt
 if errorlevel 1 goto :failed
 echo.
 echo ==^> 4/5 Installing the desktop window (pywebview - uses the built-in WebView2^)
@@ -60,7 +60,7 @@ echo.
 echo Install complete.
 echo.
 echo Start the app - no terminal needed:
-echo     double-click CanOpener.bat
+echo     double-click launch\CanOpener.bat
 echo.
 echo ...or, if you like terminals:
 echo     .venv\Scripts\activate
@@ -77,6 +77,6 @@ exit /b 0
 
 :failed
 echo.
-echo Install did not finish - see the error above. Fix it, then run install.bat again.
+echo Install did not finish - see the error above. Fix it, then run launch\install.bat again.
 pause
 exit /b 1

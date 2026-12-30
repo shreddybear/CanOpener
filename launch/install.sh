@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # CanOpener — one-command install (Linux / macOS)
-# Usage: ./install.sh             (installs app + desktop window)
-#        ./install.sh --full      (also downloads every auto-downloadable source)
-#        ./install.sh --no-window (headless: skip the desktop-window dependencies)
-#        ./install.sh --desktop   (Linux: register the "CanOpener" app-menu entry)
-# (The CanOpener.command / CanOpener.sh launchers call this automatically
+# Usage: ./launch/install.sh             (installs app + desktop window)
+#        ./launch/install.sh --full      (also downloads every auto-downloadable source)
+#        ./launch/install.sh --no-window (headless: skip the desktop-window dependencies)
+#        ./launch/install.sh --desktop   (Linux: register the "CanOpener" app-menu entry)
+# (The launch/CanOpener.command / launch/CanOpener.sh launchers call this automatically
 #  on first run — you only need to run it yourself if you like terminals.)
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 NO_WINDOW=0
 FULL=0
@@ -39,7 +39,7 @@ fi
 source .venv/bin/activate
 pip install --quiet --upgrade pip
 echo "==> Installing dependencies (duckdb, flask, pandas)"
-pip install --quiet -r requirements.txt
+pip install --quiet -r requirements/requirements.txt
 if [ "$NO_WINDOW" -eq 0 ]; then
   case "$(uname -s)" in
     Darwin)
@@ -48,7 +48,7 @@ if [ "$NO_WINDOW" -eq 0 ]; then
       ;;
     *)
       echo "==> Installing desktop window (pywebview + Qt WebEngine, ~150 MB)"
-      pip install --quiet -r requirements-window.txt || echo "   (window deps failed — the app still works in a browser; on some distros: sudo apt install libminizip1)"
+      pip install --quiet -r requirements/requirements-window.txt || echo "   (window deps failed — the app still works in a browser; on some distros: sudo apt install libminizip1)"
       ;;
   esac
 fi
@@ -70,7 +70,7 @@ if [ "$DESKTOP" -eq 1 ] && [ "$(uname -s)" = "Linux" ]; then
 Type=Application
 Name=CanOpener
 Comment=Search Canada's federal public records
-Exec=$DIR/CanOpener.sh
+Exec=$DIR/launch/CanOpener.sh
 Path=$DIR
 Icon=$DIR/app/static/img/logo-256.png
 Terminal=false
@@ -84,8 +84,8 @@ cat <<'EOF'
 Install complete.
 
 Start the app — no terminal needed:
-    double-click the launcher (macOS: CanOpener.command, Windows: CanOpener.bat,
-    Linux: CanOpener.sh or the 'CanOpener' menu entry after ./install.sh --desktop)
+    double-click the launcher (macOS: launch/CanOpener.command, Windows: launch/CanOpener.bat,
+    Linux: launch/CanOpener.sh or the 'CanOpener' menu entry after ./launch/install.sh --desktop)
 
 ...or, if you like terminals:
     . .venv/bin/activate

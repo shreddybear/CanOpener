@@ -4,10 +4,12 @@ rem Double-click it. First run fetches CanOpener from GitHub, sets up Python's
 rem dependencies, then opens the app window.
 setlocal
 set "DIR=%~dp0"
-set "APPDIR=%DIR%"
+set "ROOT=%DIR%.."
+set "APPDIR=%ROOT%"
 
-rem A full copy already holds the app - just run it.
-if exist "%DIR%app.py" goto :ready
+rem A full copy already holds the app (app.py in the parent of launch\) - just
+rem run it.
+if exist "%ROOT%app.py" goto :ready
 
 rem Already fetched into the .co folder beside this file - just run it.
 if exist "%DIR%.co\CanOpener-main\app.py" (
@@ -57,7 +59,7 @@ if not defined PYCMD (
   echo.
   echo   1. Download the installer:  https://www.python.org/downloads/
   echo   2. Install it - IMPORTANT: tick "Add python.exe to PATH" on the first screen.
-  echo   3. Double-click CanOpener.bat again.
+  echo   3. Double-click this launcher again.
   echo.
   pause
   exit /b 1
@@ -68,7 +70,7 @@ if exist .venv\Scripts\python.exe goto :venv_ok
 
 echo Setting up CanOpener - a minute or two, you will see progress...
 echo.
-call install.bat
+call launch\install.bat
 if errorlevel 1 goto :setup_failed
 if not exist .venv\Scripts\python.exe goto :setup_failed
 
@@ -89,6 +91,6 @@ endlocal & exit /b 0
 :setup_failed
 echo.
 echo Setup failed - the steps above did not finish.
-echo Read the message above it, fix it, then double-click CanOpener.bat again.
+echo Read the message above it, fix it, then double-click this launcher again.
 pause
 exit /b 1

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CanOpener — run one file and it does the rest (Linux).
-# Double-click it (or run ./CanOpener.sh). First run fetches CanOpener from
+# Double-click it (or run ./launch/CanOpener.sh). First run fetches CanOpener from
 # GitHub, sets up Python's dependencies, then opens the app window.
 
 dir="$(cd "$(dirname "$0")" && pwd)"
@@ -35,10 +35,12 @@ fetch_app() {
   [ -f "$dest/app.py" ]
 }
 
-# The app lives beside this file when we are a full copy; otherwise we fetch it
-# once, into a .canopener folder next to this file.
-appdir="$dir"
-if [ ! -f "$dir/app.py" ]; then
+# The launchers live in launch/; the app lives in the parent directory when we
+# are a full copy, otherwise we fetch it once, into a .canopener folder next to
+# the launchers.
+root="$dir/.."
+appdir="$root"
+if [ ! -f "$root/app.py" ]; then
   appdir="$dir/.canopener"
   if [ ! -f "$appdir/app.py" ]; then
     echo "First run: fetching CanOpener from GitHub (one-time)..."
@@ -70,7 +72,7 @@ export PYTHON_BIN="$PY"
 if [ ! -x .venv/bin/python ]; then
   echo "Setting up CanOpener (a minute or two, you will see progress)..."
   echo
-  ./install.sh || { echo; echo "Setup failed - fix the message above, then run this file again."; exit 1; }
+  ./launch/install.sh || { echo; echo "Setup failed - fix the message above, then run this file again."; exit 1; }
   echo
 fi
 
