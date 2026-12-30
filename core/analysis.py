@@ -205,18 +205,17 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
     name + postal code, own-funds gifts are only excluded up to the cap on a
     name match, and estate rows count from 2014-12-19 on a best-effort
     basis (the data cannot see bequest conditions)."""
-    over = con.execute(
-        f"""
+    pot_ctes = f"""
         WITH base AS (
           SELECT r.record_id, r.amount, r.record_date,
-                 date_part('year', r.record_date)::INT AS year,
-                 COALESCE(json_extract_string(r.extra, '$.party'), '') party,
-                 COALESCE(json_extract_string(r.extra, '$.electoral_district'), '') district,
-                 COALESCE(json_extract_string(r.extra, '$.electoral_event'), '') event,
-                  COALESCE(json_extract_string(r.extra, '$.leadership_contestants[0]'), '') contest,
-                 COALESCE(json_extract_string(r.extra, '$.contributor_postal'), '') postal,
-                 ec.entity_norm donor, ec.entity_raw donor_raw,
-                 er.entity_norm recip_norm
+                  date_part('year', r.record_date)::INT AS year,
+                  COALESCE(json_extract_string(r.extra, '$.party'), '') party,
+                  COALESCE(json_extract_string(r.extra, '$.electoral_district'), '') district,
+                  COALESCE(json_extract_string(r.extra, '$.electoral_event'), '') event,
+                   COALESCE(json_extract_string(r.extra, '$.leadership_contestants[0]'), '') contest,
+                  COALESCE(json_extract_string(r.extra, '$.contributor_postal'), '') postal,
+                  ec.entity_norm donor, ec.entity_raw donor_raw,
+                  er.entity_norm recip_norm
           FROM records r
           JOIN entity_mentions ec ON ec.record_id = r.record_id AND ec.role = 'contributor'
           LEFT JOIN entity_mentions er ON er.record_id = r.record_id AND er.role = 'recipient'
@@ -224,45 +223,45 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
             AND r.record_date IS NOT NULL
             AND r.record_date >= DATE '2004-01-01'
              {_not_bulk('ec.entity_norm')}
-         ),
-         base2 AS (
-           -- a leadership contribution is reported once per contestant of the
-           -- same contest (one form, one gift); count the physical gift once,
-           -- not once per contestant — s.367(1)(d) caps the contest, not each
-           -- contestant separately
-           SELECT record_id, amount, record_date, year, party, district, event,
-                  contest, postal, donor, donor_raw, recip_norm
-           FROM (
-             SELECT b.*,
-                    ROW_NUMBER() OVER (
-                      PARTITION BY donor, postal, COALESCE(recip_norm, ''),
-                                   record_date, amount
-                      ORDER BY contest
-                    ) AS rn
-             FROM base b
-           ) t
-           WHERE contest = '' OR rn = 1
-         ),
-         rows_ AS (
-           SELECT b.*,
-                  CASE WHEN b.contest <> '' THEN 'leadership'
-                      WHEN b.party IN {_NOT_A_PARTY!r} THEN 'independent'
-                      WHEN b.district <> '' THEN 'district'
-                      ELSE 'party' END AS pot,
-                 CASE WHEN b.year <= 2006 THEN '2004-2006'
-                      WHEN b.year <= 2014 THEN '2007-2014'
-                      ELSE '2015+' END AS regime,
-                 CASE WHEN b.donor = b.recip_norm THEN b.amount ELSE 0.0 END AS own_amount,
-                 CASE WHEN b.donor ILIKE '%estate of %' THEN b.amount ELSE 0.0 END AS estate_amount,
-                 CASE WHEN b.year = 2004 THEN {_LIMITS_2004}
-                      WHEN b.year = 2005 THEN {_LIMITS_2005}
-                      WHEN b.year = 2006 THEN {_LIMITS_2006}
-                      WHEN b.year <= 2011 THEN {_LIMITS_2007_2011}
-                      WHEN b.year <= 2014 THEN {_LIMITS_2012_2014}
-                       ELSE {_LIMITS_BASE} + {_LIMITS_STEP} * (b.year - {_LIMITS_BASE_YEAR}) END AS cap_year
-           FROM base2 b
-           -- testamentary gifts count only from the 2014 Act's Part 18 in-force date
-          WHERE NOT (b.donor ILIKE '%estate of %' AND b.record_date < DATE '{_ESTATE_COUNTS_FROM}')
+          ),
+          base2 AS (
+            -- a leadership contribution is reported once per contestant of the
+            -- same contest (one form, one gift); count the physical gift once,
+            -- not once per contestant — s.367(1)(d) caps the contest, not each
+            -- contestant separately
+            SELECT record_id, amount, record_date, year, party, district, event,
+                   contest, postal, donor, donor_raw, recip_norm
+            FROM (
+              SELECT b.*,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY donor, postal, COALESCE(recip_norm, ''),
+                                    record_date, amount
+                       ORDER BY contest
+                     ) AS rn
+              FROM base b
+            ) t
+            WHERE contest = '' OR rn = 1
+          ),
+          rows_ AS (
+            SELECT b.*,
+                   CASE WHEN b.contest <> '' THEN 'leadership'
+                       WHEN b.party IN {_NOT_A_PARTY!r} THEN 'independent'
+                       WHEN b.district <> '' THEN 'district'
+                       ELSE 'party' END AS pot,
+                  CASE WHEN b.year <= 2006 THEN '2004-2006'
+                       WHEN b.year <= 2014 THEN '2007-2014'
+                       ELSE '2015+' END AS regime,
+                  CASE WHEN b.donor = b.recip_norm THEN b.amount ELSE 0.0 END AS own_amount,
+                  CASE WHEN b.donor ILIKE '%estate of %' THEN b.amount ELSE 0.0 END AS estate_amount,
+                  CASE WHEN b.year = 2004 THEN {_LIMITS_2004}
+                       WHEN b.year = 2005 THEN {_LIMITS_2005}
+                       WHEN b.year = 2006 THEN {_LIMITS_2006}
+                       WHEN b.year <= 2011 THEN {_LIMITS_2007_2011}
+                       WHEN b.year <= 2014 THEN {_LIMITS_2012_2014}
+                        ELSE {_LIMITS_BASE} + {_LIMITS_STEP} * (b.year - {_LIMITS_BASE_YEAR}) END AS cap_year
+            FROM base2 b
+            -- testamentary gifts count only from the 2014 Act's Part 18 in-force date
+           WHERE NOT (b.donor ILIKE '%estate of %' AND b.record_date < DATE '{_ESTATE_COUNTS_FROM}')
         ),
         -- one pot per donor: party and riding-level merge only under the
         -- 2004-2006 single-pot regime; independent is per election;
@@ -270,41 +269,44 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
         -- the contest is keyed by party+year, since the data reports each
         -- contestant of the same contest as separate rows
         keyed AS (
-          SELECT r0.*,
-                 CASE
-                   WHEN pot IN ('party', 'district') THEN
-                     'pd|' || donor || '|' || postal || '|' || party || '|' || year
-                     || CASE WHEN year >= 2007 THEN '|' || pot ELSE '' END
-                   WHEN pot = 'independent' THEN
-                     'in|' || donor || '|' || postal || '|' || COALESCE(recip_norm, '') || '|' || event
-                   WHEN pot = 'leadership' AND year <= 2014 THEN
-                     'ld|' || donor || '|' || postal || '|' || party
-                   ELSE
-                     'ld|' || donor || '|' || postal || '|' || party || '|' || year
-                 END AS pot_key
-          FROM rows_ r0
+            SELECT r0.*,
+                   CASE
+                    WHEN pot IN ('party', 'district') THEN
+                      'pd|' || donor || '|' || postal || '|' || party || '|' || year
+                      || CASE WHEN year >= 2007 THEN '|' || pot ELSE '' END
+                    WHEN pot = 'independent' THEN
+                      'in|' || donor || '|' || postal || '|' || COALESCE(recip_norm, '') || '|' || event
+                    WHEN pot = 'leadership' AND year <= 2014 THEN
+                      'ld|' || donor || '|' || postal || '|' || party
+                    ELSE
+                      'ld|' || donor || '|' || postal || '|' || party || '|' || year
+                  END AS pot_key
+            FROM rows_ r0
         ),
         grouped AS (
-          SELECT pot_key,
-                 MAX(pot) pot, MAX(donor) donor, MAX(donor_raw) donor_raw, MAX(postal) postal,
-                 MAX(party) party, MAX(event) event, MAX(contest) contest,
-                 MAX(regime) regime,
-                 MIN(year) year_min, MAX(year) year_max,
-                 MAX(cap_year) cap,
-                 SUM(amount) total,
-                 SUM(own_amount) own_total,
-                 SUM(estate_amount) estate_total,
-                 count(*) gifts
-          FROM keyed
-          GROUP BY pot_key
+            SELECT pot_key,
+                   MAX(pot) pot, MAX(donor) donor, MAX(donor_raw) donor_raw, MAX(postal) postal,
+                   MAX(party) party, MAX(event) event, MAX(contest) contest,
+                   MAX(regime) regime,
+                   MIN(year) year_min, MAX(year) year_max,
+                   MAX(cap_year) cap,
+                   SUM(amount) total,
+                   SUM(own_amount) own_total,
+                   SUM(estate_amount) estate_total,
+                   count(*) gifts
+            FROM keyed
+            GROUP BY pot_key
         ),
         findings AS (
-          SELECT g.*,
-                 LEAST(own_total, cap) own_excluded,
-                 GREATEST(total - LEAST(own_total, cap), 0) countable
-          FROM grouped g
+            SELECT g.*,
+                   LEAST(own_total, cap) own_excluded,
+                   GREATEST(total - LEAST(own_total, cap), 0) countable
+            FROM grouped g
         )
-        SELECT donor, donor_raw, postal, pot, party, contest, event, regime,
+    """
+    over = con.execute(
+        pot_ctes + """
+        SELECT pot_key, donor, donor_raw, postal, pot, party, contest, event, regime,
                year_min, year_max, cap, total, countable, own_excluded, estate_total, gifts
         FROM findings
         WHERE countable > cap
@@ -313,10 +315,27 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
         """,
         [limit],
     ).fetchall()
+    # the source records behind each flagged pot, so the UI can show them beside
+    # the finding (B3): date + amount of every counted contribution
+    recs = con.execute(
+        pot_ctes + """
+        , flagged AS (
+            SELECT pot_key FROM findings WHERE countable > cap
+            ORDER BY (countable - cap) DESC LIMIT ?
+        )
+        SELECT k.pot_key, k.record_date, k.amount
+        FROM keyed k JOIN flagged f ON f.pot_key = k.pot_key
+        ORDER BY f.pot_key, k.record_date
+        """,
+        [limit],
+    ).fetchall()
+    rec_by_pot: dict = {}
+    for pot_key, rdate, ramt in recs:
+        rec_by_pot.setdefault(pot_key, []).append({"date": str(rdate)[:10], "amount": float(ramt)})
 
     possible = []
     for r in over:
-        (donor, donor_raw, postal, pot, party, contest, event, regime,
+        (pot_key, donor, donor_raw, postal, pot, party, contest, event, regime,
          year_min, year_max, cap, total, countable, own_excluded, estate_total, gifts) = r
         years = str(year_min) if year_min == year_max else f"{year_min}–{year_max}"
         # 2004-2006: party and riding-level are ONE pot (the old s.405(1))
@@ -337,6 +356,7 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
             labels.append(f"cap = the highest of the years spanned ({years})")
         possible.append(
             {
+                "flag_id": "over|" + pot_key,
                 "donor": donor, "donor_raw": donor_raw, "postal": postal or None,
                 "pot": pot_disp, "party": party or None,
                 "contest": (party if pot == "leadership" else contest) or None,
@@ -345,6 +365,7 @@ def anomalies(con: duckdb.DuckDBPyConnection, limit: int = 50) -> dict:
                 "cap": float(cap), "counted": float(countable),
                 "total_gifts": float(total), "over_by": float(countable - cap),
                 "gifts": int(gifts), "labels": labels,
+                "records": rec_by_pot.get(pot_key, [])[:50],
             }
         )
 

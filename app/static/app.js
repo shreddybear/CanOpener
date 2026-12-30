@@ -1040,6 +1040,36 @@ $("btn-watch-scan").addEventListener("click", async () => {
 });
 
 /* ---------- cross-reference / anomalies ---------- */
+/* B3: per-flag "hide this flag" control, stored on this device only */
+const FLAG_KEY = "canopener.hidden_flags";
+function hiddenFlags() {
+  try { return new Set(JSON.parse(localStorage.getItem(FLAG_KEY) || "[]")); } catch (e) { return new Set(); }
+}
+function saveHiddenFlags(set) { localStorage.setItem(FLAG_KEY, JSON.stringify([...set])); }
+function flagBtn(id) {
+  return `<div class="flag-hide" data-flag-btn="${esc(id)}" title="Hide this flag on this device">hide</div>`;
+}
+function applyFlagHides() {
+  const hid = hiddenFlags();
+  const rows = document.querySelectorAll("#tab-xref [data-flag]");
+  rows.forEach((el) => { el.hidden = hid.has(el.dataset.flag); });
+  const n = hid.size ? [...rows].filter((el) => hid.has(el.dataset.flag)).length : 0;
+  const note = $("xref-hidden-note");
+  if (!note) return;
+  note.innerHTML = n ? `${n} flag(s) hidden on this device. <span class="flag-hide" id="xref-show-all">show all</span>` : "";
+  const sa = document.getElementById("xref-show-all");
+  if (sa) sa.addEventListener("click", () => { localStorage.removeItem(FLAG_KEY); applyFlagHides(); });
+}
+document.querySelector("#tab-xref").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-flag-btn]");
+  if (!b) return;
+  const hid = hiddenFlags();
+  const id = b.dataset.flagBtn;
+  if (hid.has(id)) hid.delete(id); else hid.add(id);
+  saveHiddenFlags(hid);
+  applyFlagHides();
+});
+
 let XREF_LOADED = false;
 async function loadXRef() {
   const status = $("xref-status"); status.textContent = "Loading…";
@@ -1047,11 +1077,11 @@ async function loadXRef() {
     const d = await api("/api/analysis?limit=40");
     XREF_LOADED = true;
     document.querySelector("#xref-table tbody").innerHTML = (d.lobbyist_donor_xref || []).map((r) => `
-      <tr><td><b>${esc(r.name)}</b></td><td>$${Number(r.donor_total).toLocaleString()}</td><td>${r.donor_records}</td><td>${r.lobbying_records}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">None.</td></tr>';
+      <tr data-flag="${esc("xref|" + r.name)}"><td><b>${esc(r.name)}</b></td><td>$${Number(r.donor_total).toLocaleString()}</td><td>${r.donor_records}</td><td>${r.lobbying_records} ${flagBtn("xref|" + r.name)}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">None.</td></tr>';
     document.querySelector("#dupdon-table tbody").innerHTML = (d.duplicate_donors || []).map((r) => `
-      <tr><td class="mono">${esc(r.postal)}</td><td class="dim">${esc(r.party)}</td><td>$${Number(r.amount).toLocaleString()}</td><td>${r.distinct_names}</td><td class="dim">${esc(r.donors)}</td></tr>`).join("") || '<tr><td colspan="5" class="dim">None.</td></tr>';
+      <tr data-flag="${esc("dup|" + r.postal + "|" + (r.party || ""))}"><td class="mono">${esc(r.postal)}</td><td class="dim">${esc(r.party)}</td><td>$${Number(r.amount).toLocaleString()}</td><td>${r.distinct_names}</td><td class="dim">${esc(r.donors)} ${flagBtn("dup|" + r.postal + "|" + (r.party || ""))}</td></tr>`).join("") || '<tr><td colspan="5" class="dim">None.</td></tr>';
     document.querySelector("#namevar-table tbody").innerHTML = (d.name_variant_donors || []).map((r) => `
-      <tr><td><b>${esc(r.name)}</b></td><td>${r.distinct_postals}</td><td class="mono dim">${esc(r.postals)}</td><td>${r.payments}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">None.</td></tr>';
+      <tr data-flag="${esc("namevar|" + r.name)}"><td><b>${esc(r.name)}</b></td><td>${r.distinct_postals}</td><td class="mono dim">${esc(r.postals)}</td><td>${r.payments} ${flagBtn("namevar|" + r.name)}</td></tr>`).join("") || '<tr><td colspan="4" class="dim">None.</td></tr>';
     const an = d.anomalies || {};
     const potLabel = (r) => {
       if (r.pot === "combined") return "party + riding-level (one pot, 2004–2006)" + (r.party ? " — " + r.party : "");
@@ -1062,11 +1092,18 @@ async function loadXRef() {
       return r.pot || "—";
     };
     const donorCell = (r) => `<b>${esc(r.donor_raw || r.donor)}</b>${r.postal ? `<div class="dim mono">${esc(r.postal)}</div>` : ""}`;
+    const recBlock = (r) => {
+      const recs = r.records || [];
+      if (!recs.length) return "";
+      const list = recs.slice().reverse().map((x) => `${esc(x.date)} — $${Number(x.amount).toLocaleString()}`).join("<br>");
+      const more = r.gifts > recs.length ? ` <span class="dim">(+${r.gifts - recs.length} more)</span>` : "";
+      return `<details class="flag-records"><summary>source records (${recs.length} of ${r.gifts}) · limit used $${Number(r.cap).toLocaleString()}</summary><div class="fr-list">${list}${more}</div></details>`;
+    };
     document.querySelector("#anom-over-table tbody").innerHTML = (an.possible_over_limit || []).map((r) => `
-      <tr><td>${donorCell(r)}</td><td class="dim">${esc(potLabel(r))}</td><td class="dim">${esc(r.regime)} · ${esc(r.years)}</td>
+      <tr data-flag="${esc(r.flag_id)}"><td>${donorCell(r)}</td><td class="dim">${esc(potLabel(r))}</td><td class="dim">${esc(r.regime)} · ${esc(r.years)}</td>
         <td>$${Number(r.cap).toLocaleString()}</td><td>$${Number(r.counted).toLocaleString()}</td>
         <td style="color:var(--err)">$${Number(r.over_by).toLocaleString()}</td>
-        <td class="dim">${esc((r.labels || []).join(" · "))}</td></tr>`).join("") || '<tr><td colspan="7" class="dim">None.</td></tr>';
+        <td class="dim">${esc((r.labels || []).join(" · "))}${recBlock(r)}${flagBtn(r.flag_id)}</td></tr>`).join("") || '<tr><td colspan="7" class="dim">None.</td></tr>';
     document.querySelector("#anom-org-table tbody").innerHTML = (an.organization_bans || []).map((r) => `
       <tr><td>${donorCell(r)}</td><td class="dim">${esc(r.election || r.party || "—")}</td><td class="dim">${esc(r.years || r.year || "—")}</td>
         <td>$${Number(r.total ?? r.amount).toLocaleString()}</td>
@@ -1079,6 +1116,7 @@ async function loadXRef() {
     const est = an.excluded_estate_pre2014 || {};
     $("xref-notes").textContent = (an.notes || "") + " Testamentary gifts excluded as exempt through 2014-12-18: " +
       (Number(est.rows || 0).toLocaleString()) + " gift(s), $" + (Number(est.total || 0).toLocaleString());
+    applyFlagHides();
     status.textContent = "Loaded.";
   } catch (e) { status.textContent = "Error: " + e.message; }
 }

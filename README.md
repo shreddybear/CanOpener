@@ -207,6 +207,13 @@ amount threshold runs across everything you've downloaded.
   merges resolve). Combine with a **source flyout** (multi-select, save named
   source sets), dates, amounts, or a group. Rows carry `LIVE` and `HIGH VALUE`
   flags; every entity name in a result is clickable.
+- **Cross-reference & anomalies (X-Ref)** — analysis over the indexed
+  elections + lobbying records: lobbyist↔donor cross-references, duplicate /
+  coordinated donors, one-donor-many-addresses, and a contribution-limit check.
+  **Computational flag only: possible match to published contribution limits.
+  Not a determination of any breach. Verify with Elections Canada.** Each flag
+  shows the source records, amounts, dates and the limit figure used, and can
+  be hidden (stored on this device only).
 - **Record report — "produce the report"** — open any record and hit
   **Produce the report**: the record becomes a rendered Government record
   report (header with reference, stat boxes, structured sections per source
