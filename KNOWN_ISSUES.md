@@ -20,13 +20,13 @@ more than 100× the median of the group's other rows.
 - Highlighter coming.
 - Layout redesign coming.
 
-## Sources still "unverified" after B0.4
+## Sources still "unverified" after the official cross-check
 
-Two levels of checking, from B0.4. **Recount** = an independent recount
-(`tests/accuracy.py`) re-derives the count and total from the official file and
-matches the database. **Counted only** = ingested deterministically from the
-official file that B0.1 verified (byte-identical / declared size /
-Last-Modified), with no independent recount. The per-record portals for
+Two levels of checking, from the official cross-check. **Recount** = an
+independent recount (`tests/accuracy.py`) re-derives the count and total from
+the official file and matches the database. **Counted only** = ingested
+deterministically from the official file that the raw-file check verified
+(byte-identical / declared size / Last-Modified), with no independent recount. The per-record portals for
 grants, contracts, contracts_pd, ati, travel and lobbying_reg are JavaScript
 SPAs or bot-walled, so they can't be machine-checked record by record; grants
 was checked 20-for-20 by hand on the portal.
