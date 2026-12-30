@@ -440,8 +440,29 @@ local.
    source, deduplicated, and governed by one-shot retention (30 days unless
    kept).
 
+## Beta: how to help
+
+CanOpener is in open beta. The fastest way to help is to use it and tell us
+what you find. When you open a [new issue](https://github.com/shreddybear/CanOpener/issues),
+pick the template that fits:
+
+- **Found a bug?** — the **Bug report** template.
+- **A record looks wrong, off or missing?** — the **Wrong data** template,
+  with the record's link, so it can be checked against the official source.
+  (CanOpener never edits a figure; it shows exactly what the official source
+  publishes.)
+- **Want a data source we don't have?** — the **New source idea** template.
+- **Want to add a source yourself?** — read
+  [`docs/adding-a-source.md`](docs/adding-a-source.md) and open a pull
+  request. No signature, no account, no paperwork — see
+  `.github/CONTRIBUTING.md`.
+
+The templates live in `.github/ISSUE_TEMPLATE/`.
+
 ## Docs
 
 - `LICENSE` — MIT (perpetual, irrevocable; zero author liability)
 - `.github/CONTRIBUTING.md` — how to run it, what a good PR looks like, no-CLA rule
 - `docs/runbooks/dev-env.md` — environment + usage
+- `docs/adding-a-source.md` — how to add a new data source (pull requests welcome)
+- `.github/ISSUE_TEMPLATE/` — the bug, wrong-data and new-source issue templates

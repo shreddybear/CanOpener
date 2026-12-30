@@ -39,7 +39,9 @@ app and say what you ran in the PR.
   it changes what the data *means*.
 - **New data sources** get: a connector module in `connectors/`, a setup
   manifest entry in `core/setup.py`, and a provenance note. Prefer official
-  `.gc.ca` / `elections.ca` / Library of Parliament endpoints.
+  `.gc.ca` / `elections.ca` / Library of Parliament endpoints. A step-by-step
+  walkthrough is in `docs/adding-a-source.md` (the travel connector is the
+  template); pull requests are welcome.
 - **The app never uploads user data.** Live search queries go to the
   official government portals and nowhere else; that boundary is
   load-bearing. Don't break it.
