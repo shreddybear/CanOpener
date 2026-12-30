@@ -38,6 +38,50 @@
     const mo = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+p[1] - 1];
     return `${mo} ${+p[2]}, ${p[0]}`;
   }
+  // bilingual "English|French" values the source publishes: show the English
+  // side (the first non-empty part)
+  function en(v) {
+    if (v == null) return "";
+    const s = String(v).trim();
+    if (s.indexOf("|") === -1) return s;
+    for (const p of s.split("|")) { const t = p.trim(); if (t) return t; }
+    return s;
+  }
+  // official data-dictionary codes, translated with the code shown: "Academia (S)"
+  const RECIP_TYPE = { A: "Indigenous recipients", F: "For-profit organizations", G: "Government", I: "International (non-government)", N: "Not-for-profit organizations and charities", O: "Other", P: "Individual or sole proprietorships", S: "Academia" };
+  const AGREEMENT_TYPE = { C: "Contribution", CONTRIBUTION: "Contribution", G: "Grant", GRANT: "Grant", O: "Other transfer payment" };
+  const AGREEMENT_CODE = { C: "C", CONTRIBUTION: "C", G: "G", GRANT: "G", O: "O" };
+  const PROVINCE = { AB: "Alberta", BC: "British Columbia", MB: "Manitoba", NB: "New Brunswick", NL: "Newfoundland and Labrador", NS: "Nova Scotia", NT: "Northwest Territories", NU: "Nunavut", ON: "Ontario", PE: "Prince Edward Island", QC: "Quebec", SK: "Saskatchewan", YT: "Yukon" };
+  const COUNTRY = { AD: "Andorra", AE: "United Arab Emirates", AF: "Afghanistan", AG: "Antigua and Barbuda", AI: "Anguilla", AL: "Albania", AM: "Armenia", AO: "Angola", AQ: "Antarctica", AR: "Argentina", AS: "American Samoa", AT: "Austria", AU: "Australia", AW: "Aruba", AX: "Åland Islands", AZ: "Azerbaijan", BA: "Bosnia and Herzegovina", BB: "Barbados", BD: "Bangladesh", BE: "Belgium", BF: "Burkina Faso", BG: "Bulgaria", BH: "Bahrain", BI: "Burundi", BJ: "Benin", BL: "Saint Barthélemy", BM: "Bermuda", BN: "Brunei", BO: "Bolivia", BQ: "Caribbean Netherlands", BR: "Brazil", BS: "Bahamas", BT: "Bhutan", BW: "Botswana", BY: "Belarus", BZ: "Belize", CA: "Canada", CC: "Cocos (Keeling) Islands", CD: "Democratic Republic of the Congo", CF: "Central African Republic", CG: "Republic of the Congo", CH: "Switzerland", CI: "Côte d'Ivoire", CK: "Cook Islands", CL: "Chile", CM: "Cameroon", CN: "China", CO: "Colombia", CR: "Costa Rica", CU: "Cuba", CV: "Cape Verde", CW: "Curaçao", CX: "Christmas Island", CY: "Cyprus", CZ: "Czechia", DE: "Germany", DJ: "Djibouti", DK: "Denmark", DM: "Dominica", DO: "Dominican Republic", DZ: "Algeria", EC: "Ecuador", EE: "Estonia", EG: "Egypt", EH: "Western Sahara", ER: "Eritrea", ES: "Spain", ET: "Ethiopia", FI: "Finland", FJ: "Fiji", FK: "Falkland Islands", FM: "Micronesia", FO: "Faroe Islands", FR: "France", GA: "Gabon", GB: "United Kingdom", GD: "Grenada", GE: "Georgia", GF: "French Guiana", GG: "Guernsey", GH: "Ghana", GI: "Gibraltar", GL: "Greenland", GM: "Gambia", GN: "Guinea", GP: "Guadeloupe", GQ: "Equatorial Guinea", GR: "Greece", GS: "South Georgia and the South Sandwich Islands", GT: "Guatemala", GU: "Guam", GW: "Guinea-Bissau", GY: "Guyana", HK: "Hong Kong", HM: "Heard Island and the McDonald Islands", HN: "Honduras", HR: "Croatia", HT: "Haiti", HU: "Hungary", ID: "Indonesia", IE: "Ireland", IL: "Israel", IM: "Isle of Man", IN: "India", IO: "British Indian Ocean Territory", IQ: "Iraq", IR: "Iran", IS: "Iceland", IT: "Italy", JE: "Jersey", JM: "Jamaica", JO: "Jordan", JP: "Japan", KE: "Kenya", KG: "Kyrgyzstan", KH: "Cambodia", KI: "Kiribati", KM: "Comoros", KN: "Saint Kitts and Nevis", KP: "North Korea", KR: "South Korea", KW: "Kuwait", KY: "Cayman Islands", KZ: "Kazakhstan", LA: "Laos", LB: "Lebanon", LC: "Saint Lucia", LI: "Liechtenstein", LK: "Sri Lanka", LR: "Liberia", LS: "Lesotho", LT: "Lithuania", LU: "Luxembourg", LV: "Latvia", LY: "Libya", MA: "Morocco", MC: "Monaco", MD: "Moldova", ME: "Montenegro", MF: "Saint Martin", MG: "Madagascar", MH: "Marshall Islands", MK: "North Macedonia", ML: "Mali", MM: "Myanmar", MN: "Mongolia", MO: "Macao", MP: "Northern Mariana Islands", MQ: "Martinique", MR: "Mauritania", MS: "Montserrat", MT: "Malta", MU: "Mauritius", MV: "Maldives", MW: "Malawi", MX: "Mexico", MY: "Malaysia", MZ: "Mozambique", NA: "Namibia", NC: "New Caledonia", NE: "Niger", NF: "Norfolk Island", NG: "Nigeria", NI: "Nicaragua", NL: "Netherlands", NO: "Norway", NP: "Nepal", NR: "Nauru", NU: "Niue", NZ: "New Zealand", OM: "Oman", PA: "Panama", PE: "Peru", PF: "French Polynesia", PG: "Papua New Guinea", PH: "Philippines", PK: "Pakistan", PL: "Poland", PM: "Saint Pierre and Miquelon", PN: "Pitcairn", PR: "Puerto Rico", PS: "Palestine", PT: "Portugal", PW: "Palau", PY: "Paraguay", QA: "Qatar", RE: "Réunion", RO: "Romania", RS: "Serbia", RU: "Russia", RW: "Rwanda", SA: "Saudi Arabia", SB: "Solomon Islands", SC: "Seychelles", SD: "Sudan", SE: "Sweden", SG: "Singapore", SH: "Saint Helena, Ascension and Tristan da Cunha", SI: "Slovenia", SJ: "Svalbard and Jan Mayen", SK: "Slovakia", SL: "Sierra Leone", SM: "San Marino", SN: "Senegal", SO: "Somalia", SR: "Suriname", SS: "South Sudan", ST: "São Tomé and Príncipe", SV: "El Salvador", SX: "Sint Maarten", SY: "Syria", SZ: "Eswatini", TC: "Turks and Caicos Islands", TD: "Chad", TF: "French Southern Territories", TG: "Togo", TH: "Thailand", TJ: "Tajikistan", TK: "Tokelau", TL: "Timor-Leste", TM: "Turkmenistan", TN: "Tunisia", TO: "Tonga", TR: "Türkiye", TT: "Trinidad and Tobago", TV: "Tuvalu", TW: "Taiwan", TZ: "Tanzania", UA: "Ukraine", UG: "Uganda", UM: "United States Minor Outlying Islands", US: "United States", UY: "Uruguay", UZ: "Uzbekistan", VA: "Vatican City", VC: "Saint Vincent and the Grenadines", VE: "Venezuela", VG: "British Virgin Islands", VI: "U.S. Virgin Islands", VN: "Vietnam", VU: "Vanuatu", WF: "Wallis and Futuna", WS: "Samoa", YE: "Yemen", YT: "Mayotte", ZA: "South Africa", ZM: "Zambia", ZW: "Zimbabwe" };
+  const COUNTRY_NAMES = { CANADA: "CA", "UNITED STATES": "US", "U.S.": "US" };
+  function codeLabel(map, v, codeOf, names) {
+    if (v == null || v === "") return "";
+    const s = String(v).trim();
+    const up = s.toUpperCase();
+    if (map[up]) { const c = codeOf ? (codeOf[up] || up) : up; return map[up] + " (" + c + ")"; }
+    if (names && names[up] && map[names[up]]) { const c = names[up]; return map[c] + " (" + c + ")"; }
+    return s;
+  }
+  // Canadian fiscal year (April–March) from a date: 2026-07 -> "2026-27"
+  function fiscalYear(d) {
+    if (!d) return "—";
+    const p = String(d).split("-");
+    if (p.length < 2) return String(d).slice(0, 4);
+    const y = +p[0], m = +p[1];
+    return m >= 4 ? y + "-" + String(y + 1).slice(-2) : (y - 1) + "-" + String(y).slice(-2);
+  }
+  // a record's own date; if it falls after today, flag it as a likely source error
+  function pubDate(d) {
+    if (!d) return "—";
+    const txt = dateLine(d);
+    const p = String(d).split("-");
+    if (p.length >= 3) {
+      const dt = new Date(+p[0], +p[1] - 1, +p[2]);
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      if (dt > today) return txt + " — as published (likely source error)";
+    }
+    return txt;
+  }
   function stampParts(d) {
     if (!d) return { day: "—", sub: "NO DATE" };
     const p = String(d).split("-");
@@ -80,10 +124,10 @@
       type: "MONTHLY COMMUNICATION",
       title: client || r.title,
       subtitle: inst,
-      dateLine: dateLine(r.record_date),
+      dateLine: pubDate(r.record_date),
       ref: r.source_ref || "",
       stats: [
-        ["COMMUNICATION", dateLine(r.record_date)],
+        ["COMMUNICATION", pubDate(r.record_date)],
         ["POSTED", e.posted_date ? dateLine(e.posted_date) : "—"],
         ["OFFICIALS", String(poh.length)],
       ],
@@ -116,7 +160,7 @@
       type: "TRAVEL RECORD",
       title: trav || r.title,
       subtitle: dept,
-      dateLine: r.record_date && e.end_date ? `${dateLine(r.record_date)} to ${dateLine(e.end_date)}` : dateLine(r.record_date),
+      dateLine: r.record_date && e.end_date ? `${pubDate(r.record_date)} to ${dateLine(e.end_date)}` : pubDate(r.record_date),
       ref: r.source_ref || "",
       stats: [
         ["TOTAL TRIP", money(r.amount)],
@@ -135,18 +179,18 @@
 
   function layoutGrants(r) {
     const e = r.extra || {};
-    const recip = first(r, null, "org") || "";
-    const dept = e.owner_org_title || "";
+    const recip = first(r, "recipient", "org") || "";
+    const dept = en(e.owner_org_title);
     return {
       type: "GRANT / CONTRIBUTION",
-      title: recip || r.title,
+      title: r.title || recip,
       subtitle: dept,
-      dateLine: dateLine(r.record_date),
+      dateLine: pubDate(r.record_date),
       ref: r.source_ref || "",
       stats: [
         ["AMOUNT", money(r.amount)],
-        ["RECIPIENT TYPE", e.recipient_type || "—"],
-        ["FISCAL YEAR", r.record_date ? String(r.record_date).slice(0, 4) : "—"],
+        ["RECIPIENT TYPE", codeLabel(RECIP_TYPE, e.recipient_type) || "—"],
+        ["FISCAL YEAR", fiscalYear(r.record_date)],
       ],
       sections: [
         { label: "PROGRAM / FUNDING", tags: [], items: [{ k: null, v: e.program || "—" }] },
@@ -155,12 +199,13 @@
         ...(e.additional_information ? [{ label: "ADDITIONAL INFORMATION", tags: [], items: [{ k: null, v: e.additional_information }] }] : []),
         { label: "RECIPIENT", tags: ["who", "money"], items: [
           { k: "ORGANIZATION", v: recip || "—" },
-          ...(e.recipient_province ? [[ "PROVINCE / TERRITORY", e.recipient_province ]] : []),
-          ...(e.recipient_city ? [[ "CITY", e.recipient_city ]] : []),
+          ...(e.recipient_province ? [[ "PROVINCE / TERRITORY", codeLabel(PROVINCE, e.recipient_province) ]] : []),
+          ...(e.recipient_city ? [[ "CITY", en(e.recipient_city) ]] : []),
+          ...(e.recipient_country ? [[ "COUNTRY", codeLabel(COUNTRY, e.recipient_country, null, COUNTRY_NAMES) ]] : []),
           ...(e.federal_riding ? [[ "FEDERAL RIDING", e.federal_riding ]] : []),
         ] },
         { label: "AGREEMENT", tags: ["money"], items: [
-          ["TYPE", e.agreement_type || "—"],
+          ["TYPE", codeLabel(AGREEMENT_TYPE, e.agreement_type, AGREEMENT_CODE) || "—"],
           ["AGREEMENT NUMBER", e.agreement_number || "—"],
           ["END DATE", e.agreement_end_date ? dateLine(e.agreement_end_date) : "—"],
         ] },
@@ -177,7 +222,7 @@
       type: "GOVERNMENT CONTRACT",
       title: sup || r.title,
       subtitle: dept,
-      dateLine: e.contract_start ? dateLine(e.contract_start) : dateLine(r.record_date),
+      dateLine: e.contract_start ? pubDate(e.contract_start) : pubDate(r.record_date),
       ref: r.source_ref || "",
       stats: [
         ["CONTRACT VALUE", money(r.amount)],
@@ -186,7 +231,7 @@
       ],
       sections: [
         { label: "CONTRACT", tags: ["money"], items: [
-          ["START", e.contract_start ? dateLine(e.contract_start) : "—"],
+          ["START", e.contract_start ? pubDate(e.contract_start) : "—"],
           ["END", e.contract_end ? dateLine(e.contract_end) : "—"],
           ["TOTAL VALUE (AS FILED)", e.total_contract_value || "—"],
         ] },
@@ -205,7 +250,7 @@
 
   function layoutGeneric(r) {
     const e = r.extra || {};
-    const stats = [["RECORDED", dateLine(r.record_date)]];
+    const stats = [["RECORDED", pubDate(r.record_date)]];
     if (r.amount != null) stats.push(["AMOUNT", money(r.amount)]);
     stats.push(["SOURCE", r.source_id]);
     // when a narrative is attached, its PUBLISHED DETAILS section carries the
@@ -217,8 +262,8 @@
     const L = {
       type: e.doc_type ? `${r.source_id} ${e.doc_type}`.toUpperCase() : r.source_id.toUpperCase(),
       title: r.title,
-      subtitle: e.organization || e.owner_org_title || "",
-      dateLine: dateLine(r.record_date),
+      subtitle: en(e.organization || e.owner_org_title),
+      dateLine: pubDate(r.record_date),
       ref: r.source_ref || "",
       stats,
       sections: [

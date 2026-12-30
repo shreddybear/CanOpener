@@ -57,6 +57,108 @@ def _date(v) -> str:
         return s
 
 
+def _en(v) -> str:
+    """A bilingual 'English|French' value the source publishes: the English
+    side (the first non-empty part)."""
+    if v is None:
+        return ""
+    s = str(v).strip()
+    if "|" not in s:
+        return s
+    for part in s.split("|"):
+        t = part.strip()
+        if t:
+            return t
+    return s
+
+
+def _fiscal_year(v) -> str:
+    """Canadian fiscal year (April–March) from a date: 2026-07 -> '2026-27'."""
+    if not v:
+        return ""
+    try:
+        d = _dt.date.fromisoformat(str(v)[:10])
+    except (ValueError, TypeError):
+        return ""
+    if d.month >= 4:
+        return f"{d.year}-{(d.year + 1) % 100:02d}"
+    return f"{d.year - 1}-{d.year % 100:02d}"
+
+
+def _pub_date(v) -> str:
+    """A record's own date; if it falls after today, flag it as a likely
+    source error (the source published a date that has not happened)."""
+    s = _date(v)
+    if not s:
+        return ""
+    try:
+        d = _dt.date.fromisoformat(str(v)[:10])
+    except (ValueError, TypeError):
+        return s
+    if d > _dt.date.today():
+        return s + " — as published (likely source error)"
+    return s
+
+
+# official grants data-dictionary codes: code -> (label, code)
+_RECIP_TYPE = {
+    "A": ("Indigenous recipients", "A"),
+    "F": ("For-profit organizations", "F"),
+    "G": ("Government", "G"),
+    "I": ("International (non-government)", "I"),
+    "N": ("Not-for-profit organizations and charities", "N"),
+    "O": ("Other", "O"),
+    "P": ("Individual or sole proprietorships", "P"),
+    "S": ("Academia", "S"),
+}
+_AGREEMENT_TYPE = {
+    "C": ("Contribution", "C"), "CONTRIBUTION": ("Contribution", "C"),
+    "G": ("Grant", "G"), "GRANT": ("Grant", "G"),
+    "O": ("Other transfer payment", "O"),
+}
+_PROVINCE = {
+    "AB": ("Alberta", "AB"), "BC": ("British Columbia", "BC"), "MB": ("Manitoba", "MB"),
+    "NB": ("New Brunswick", "NB"), "NL": ("Newfoundland and Labrador", "NL"),
+    "NS": ("Nova Scotia", "NS"), "NT": ("Northwest Territories", "NT"),
+    "NU": ("Nunavut", "NU"), "ON": ("Ontario", "ON"), "PE": ("Prince Edward Island", "PE"),
+    "QC": ("Quebec", "QC"), "SK": ("Saskatchewan", "SK"), "YT": ("Yukon", "YT"),
+}
+_COUNTRY = {
+    "AD": ("Andorra", "AD"), "AE": ("United Arab Emirates", "AE"), "AF": ("Afghanistan", "AF"), "AG": ("Antigua and Barbuda", "AG"), "AI": ("Anguilla", "AI"), "AL": ("Albania", "AL"), "AM": ("Armenia", "AM"), "AO": ("Angola", "AO"), "AR": ("Argentina", "AR"), "AS": ("American Samoa", "AS"), "AT": ("Austria", "AT"), "AU": ("Australia", "AU"), "AW": ("Aruba", "AW"), "AZ": ("Azerbaijan", "AZ"), "BA": ("Bosnia and Herzegovina", "BA"), "BB": ("Barbados", "BB"), "BD": ("Bangladesh", "BD"), "BE": ("Belgium", "BE"), "BF": ("Burkina Faso", "BF"), "BG": ("Bulgaria", "BG"), "BH": ("Bahrain", "BH"), "BI": ("Burundi", "BI"), "BJ": ("Benin", "BJ"), "BM": ("Bermuda", "BM"), "BN": ("Brunei", "BN"), "BO": ("Bolivia", "BO"), "BR": ("Brazil", "BR"), "BS": ("Bahamas", "BS"), "BT": ("Bhutan", "BT"), "BW": ("Botswana", "BW"), "BY": ("Belarus", "BY"), "BZ": ("Belize", "BZ"), "CA": ("Canada", "CA"), "CC": ("Cocos (Keeling) Islands", "CC"), "CD": ("Democratic Republic of the Congo", "CD"), "CF": ("Central African Republic", "CF"), "CG": ("Republic of the Congo", "CG"), "CH": ("Switzerland", "CH"), "CI": ("Côte d'Ivoire", "CI"), "CK": ("Cook Islands", "CK"), "CL": ("Chile", "CL"), "CM": ("Cameroon", "CM"), "CN": ("China", "CN"), "CO": ("Colombia", "CO"), "CR": ("Costa Rica", "CR"), "CU": ("Cuba", "CU"), "CV": ("Cape Verde", "CV"), "CX": ("Christmas Island", "CX"), "CY": ("Cyprus", "CY"), "CZ": ("Czechia", "CZ"), "DE": ("Germany", "DE"), "DJ": ("Djibouti", "DJ"), "DK": ("Denmark", "DK"), "DM": ("Dominica", "DM"), "DO": ("Dominican Republic", "DO"), "DZ": ("Algeria", "DZ"), "EC": ("Ecuador", "EC"), "EE": ("Estonia", "EE"), "EG": ("Egypt", "EG"), "ER": ("Eritrea", "ER"), "ES": ("Spain", "ES"), "ET": ("Ethiopia", "ET"), "FI": ("Finland", "FI"), "FJ": ("Fiji", "FJ"), "FK": ("Falkland Islands", "FK"), "FM": ("Micronesia", "FM"), "FO": ("Faroe Islands", "FO"), "FR": ("France", "FR"), "GA": ("Gabon", "GA"), "GB": ("United Kingdom", "GB"), "GD": ("Grenada", "GD"), "GE": ("Georgia", "GE"), "GF": ("French Guiana", "GF"), "GH": ("Ghana", "GH"), "GI": ("Gibraltar", "GI"), "GL": ("Greenland", "GL"), "GM": ("Gambia", "GM"), "GN": ("Guinea", "GN"), "GP": ("Guadeloupe", "GP"), "GQ": ("Equatorial Guinea", "GQ"), "GR": ("Greece", "GR"), "GT": ("Guatemala", "GT"), "GU": ("Guam", "GU"), "GW": ("Guinea-Bissau", "GW"), "GY": ("Guyana", "GY"), "HK": ("Hong Kong", "HK"), "HN": ("Honduras", "HN"), "HR": ("Croatia", "HR"), "HT": ("Haiti", "HT"), "HU": ("Hungary", "HU"), "ID": ("Indonesia", "ID"), "IE": ("Ireland", "IE"), "IL": ("Israel", "IL"), "IN": ("India", "IN"), "IQ": ("Iraq", "IQ"), "IR": ("Iran", "IR"), "IS": ("Iceland", "IS"), "IT": ("Italy", "IT"), "JM": ("Jamaica", "JM"), "JO": ("Jordan", "JO"), "JP": ("Japan", "JP"), "KE": ("Kenya", "KE"), "KG": ("Kyrgyzstan", "KG"), "KH": ("Cambodia", "KH"), "KI": ("Kiribati", "KI"), "KM": ("Comoros", "KM"), "KN": ("Saint Kitts and Nevis", "KN"), "KP": ("North Korea", "KP"), "KR": ("South Korea", "KR"), "KW": ("Kuwait", "KW"), "KY": ("Cayman Islands", "KY"), "KZ": ("Kazakhstan", "KZ"), "LA": ("Laos", "LA"), "LB": ("Lebanon", "LB"), "LC": ("Saint Lucia", "LC"), "LI": ("Liechtenstein", "LI"), "LK": ("Sri Lanka", "LK"), "LR": ("Liberia", "LR"), "LS": ("Lesotho", "LS"), "LT": ("Lithuania", "LT"), "LU": ("Luxembourg", "LU"), "LV": ("Latvia", "LV"), "LY": ("Libya", "LY"), "MA": ("Morocco", "MA"), "MC": ("Monaco", "MC"), "MD": ("Moldova", "MD"), "ME": ("Montenegro", "ME"), "MG": ("Madagascar", "MG"), "MH": ("Marshall Islands", "MH"), "MK": ("North Macedonia", "MK"), "ML": ("Mali", "ML"), "MM": ("Myanmar", "MM"), "MN": ("Mongolia", "MN"), "MO": ("Macao", "MO"), "MP": ("Northern Mariana Islands", "MP"), "MQ": ("Martinique", "MQ"), "MR": ("Mauritania", "MR"), "MS": ("Montserrat", "MS"), "MT": ("Malta", "MT"), "MU": ("Mauritius", "MU"), "MV": ("Maldives", "MV"), "MW": ("Malawi", "MW"), "MX": ("Mexico", "MX"), "MY": ("Malaysia", "MY"), "MZ": ("Mozambique", "MZ"), "NA": ("Namibia", "NA"), "NC": ("New Caledonia", "NC"), "NE": ("Niger", "NE"), "NF": ("Norfolk Island", "NF"), "NG": ("Nigeria", "NG"), "NI": ("Nicaragua", "NI"), "NL": ("Netherlands", "NL"), "NO": ("Norway", "NO"), "NP": ("Nepal", "NP"), "NR": ("Nauru", "NR"), "NU": ("Niue", "NU"), "NZ": ("New Zealand", "NZ"), "OM": ("Oman", "OM"), "PA": ("Panama", "PA"), "PE": ("Peru", "PE"), "PF": ("French Polynesia", "PF"), "PG": ("Papua New Guinea", "PG"), "PH": ("Philippines", "PH"), "PK": ("Pakistan", "PK"), "PL": ("Poland", "PL"), "PM": ("Saint Pierre and Miquelon", "PM"), "PN": ("Pitcairn", "PN"), "PR": ("Puerto Rico", "PR"), "PS": ("Palestine", "PS"), "PT": ("Portugal", "PT"), "PW": ("Palau", "PW"), "PY": ("Paraguay", "PY"), "QA": ("Qatar", "QA"), "RE": ("Réunion", "RE"), "RO": ("Romania", "RO"), "RS": ("Serbia", "RS"), "RU": ("Russia", "RU"), "RW": ("Rwanda", "RW"), "SA": ("Saudi Arabia", "SA"), "SB": ("Solomon Islands", "SB"), "SC": ("Seychelles", "SC"), "SD": ("Sudan", "SD"), "SE": ("Sweden", "SE"), "SG": ("Singapore", "SG"), "SI": ("Slovenia", "SI"), "SK": ("Slovakia", "SK"), "SL": ("Sierra Leone", "SL"), "SM": ("San Marino", "SM"), "SN": ("Senegal", "SN"), "SO": ("Somalia", "SO"), "SR": ("Suriname", "SR"), "SS": ("South Sudan", "SS"), "ST": ("São Tomé and Príncipe", "ST"), "SV": ("El Salvador", "SV"), "SY": ("Syria", "SY"), "SZ": ("Eswatini", "SZ"), "TC": ("Turks and Caicos Islands", "TC"), "TD": ("Chad", "TD"), "TG": ("Togo", "TG"), "TH": ("Thailand", "TH"), "TJ": ("Tajikistan", "TJ"), "TK": ("Tokelau", "TK"), "TL": ("Timor-Leste", "TL"), "TM": ("Turkmenistan", "TM"), "TN": ("Tunisia", "TN"), "TO": ("Tonga", "TO"), "TR": ("Türkiye", "TR"), "TT": ("Trinidad and Tobago", "TT"), "TV": ("Tuvalu", "TV"), "TZ": ("Tanzania", "TZ"), "UA": ("Ukraine", "UA"), "UG": ("Uganda", "UG"), "US": ("United States", "US"), "UY": ("Uruguay", "UY"), "UZ": ("Uzbekistan", "UZ"), "VA": ("Vatican City", "VA"), "VC": ("Saint Vincent and the Grenadines", "VC"), "VE": ("Venezuela", "VE"), "VG": ("British Virgin Islands", "VG"), "VI": ("U.S. Virgin Islands", "VI"), "VN": ("Vietnam", "VN"), "VU": ("Vanuatu", "VU"), "WF": ("Wallis and Futuna", "WF"), "WS": ("Samoa", "WS"), "YE": ("Yemen", "YE"), "YT": ("Mayotte", "YT"), "ZA": ("South Africa", "ZA"), "ZM": ("Zambia", "ZM"), "ZW": ("Zimbabwe", "ZW"),
+}
+_COUNTRY_NAMES = {"CANADA": "CA", "UNITED STATES": "US", "U.S.": "US"}
+
+
+def _code(pair_map, v, names=None) -> str:
+    """Translate an official code to 'Label (CODE)'; pass through anything
+    the dictionary doesn't know."""
+    if v is None or v == "":
+        return ""
+    s = str(v).strip()
+    up = s.upper()
+    if up in pair_map:
+        label, code = pair_map[up]
+        return f"{label} ({code})"
+    if names and up in names:
+        c = names[up]
+        if c in pair_map:
+            label, _ = pair_map[c]
+            return f"{label} ({c})"
+    return s
+
+
+# per-source display transforms for the generic detail pass: bilingual split +
+# code translation on the grants fields, so nothing reads as a raw code
+_GRANTS_DETAIL = {
+    "owner_org_title": _en,
+    "recipient_city": _en,
+    "recipient_province": lambda v: _code(_PROVINCE, v),
+    "recipient_country": lambda v: _code(_COUNTRY, v, _COUNTRY_NAMES),
+    "recipient_type": lambda v: _code(_RECIP_TYPE, v),
+    "agreement_type": lambda v: _code(_AGREEMENT_TYPE, v),
+}
+
+
 def _first(mentions, *roles) -> str:
     for role in roles:
         for m in mentions or []:
@@ -200,9 +302,13 @@ class DeterministicProvider(NarrativeProvider):
             v = _text(extra.get(key))
             if v and v not in (n.lead or ""):
                 n.sections.append((heading, v))
+        field_tf = _GRANTS_DETAIL if sid == "grants" else {}
         for k, v in extra.items():
             if k in used:
                 continue
+            tf = field_tf.get(k)
+            if tf and isinstance(v, str):
+                v = tf(v)
             if isinstance(v, str):
                 if v.strip():
                     n.details.append((_pretty_key(k), v.strip()))
@@ -220,24 +326,30 @@ class DeterministicProvider(NarrativeProvider):
     def _t_elections(self, rec, mentions):
         e = _e(rec.get("extra"))
         who = _first(mentions, "contributor", "contributor_organization")
+        recip = _first(mentions, "recipient")
         party = _first(mentions, "party") or str(e.get("party") or "")
         amount = _money(rec.get("amount"))
         noncash = _money(e.get("non_monetary_amount"))
         where = ", ".join(str(x) for x in [e.get("contributor_type"),
                                            e.get("contributor_city"),
                                            e.get("contributor_province")] if x)
+        event = str(e.get("electoral_event") or "").strip()
+        # a periodic return ("Annual", "Quarterly") is not a named event —
+        # "for the Annual" would read like a typo, so drop the clause
+        event_clause = "" if not event or event.lower() in ("annual", "quarterly") else f"for the {event}"
         lead = _sent([
             who or "A contributor",
             f"({where})" if where else "",
             f"contributed {amount}" if amount else ("contributed non-cash benefits" if noncash else "contributed"),
             (f" valued at {noncash}" if noncash and not amount else ""),
-            f"to {party}" if party else "",
-            f"for the {e['electoral_event']}" if e.get("electoral_event") else "",
+            f"to {recip}" if recip else "",
+            f"({party})" if party else "",
+            event_clause,
             f"in {e['electoral_district']}" if e.get("electoral_district") else "",
         ])
         return Narrative(
             lead=lead,
-            facts=_f(DATE=_date(rec.get("record_date")),
+            facts=_f(DATE=_pub_date(rec.get("record_date")),
                      DISTRICT=e.get("electoral_district"),
                      EVENT=e.get("electoral_event"),
                      REPORT=e.get("financial_report")),
@@ -246,21 +358,23 @@ class DeterministicProvider(NarrativeProvider):
     def _t_grants(self, rec, mentions):
         e = _e(rec.get("extra"))
         recip = _first(mentions, "recipient") or _first_type(mentions, "org")
-        dept = str(e.get("owner_org_title") or "")
+        dept = _en(e.get("owner_org_title"))
         amount = _money(rec.get("amount"))
         lead = _sent([
             dept,
             f"gave {recip}" if recip else "gave a recipient",
             f"{amount} under {e['program']}" if e.get("program") else (amount or "an award"),
         ])
+        at = _code(_AGREEMENT_TYPE, e.get("agreement_type"))
         n = Narrative(
             lead=lead,
-            facts=_f(DATE=_date(rec.get("record_date")),
-                     RECIPIENT_TYPE=e.get("recipient_type"),
-                      AGREEMENT=" ".join(str(x) for x in [e.get("agreement_type"),
-                                                          f"no. {e['agreement_number']}" if e.get("agreement_number") else ""] if x),
+            facts=_f(DATE=_pub_date(rec.get("record_date")),
+                     FISCAL_YEAR=_fiscal_year(rec.get("record_date")),
+                     RECIPIENT_TYPE=_code(_RECIP_TYPE, e.get("recipient_type")),
+                     AGREEMENT=" ".join(x for x in [at,
+                                                    f"no. {e['agreement_number']}" if e.get("agreement_number") else ""] if x),
                      AGREEMENT_END=_date(e.get("agreement_end_date")),
-                     COUNTRY=e.get("recipient_country")),
+                     COUNTRY=_code(_COUNTRY, e.get("recipient_country"), _COUNTRY_NAMES)),
         )
         hist = e.get("amendment_history") or []
         if len(hist) > 1:
@@ -634,7 +748,7 @@ class DeterministicProvider(NarrativeProvider):
         lead = _sent([
             str(rec.get("title") or "Record"),
             f"({rec.get('source_id')})" if rec.get("source_id") else "",
-            f"on {_date(rec.get('record_date'))}" if rec.get("record_date") else "",
+            f"on {_pub_date(rec.get('record_date'))}" if rec.get("record_date") else "",
             amount,
         ])
         facts = _f(AMOUNT=amount, REF=rec.get("source_ref"))
