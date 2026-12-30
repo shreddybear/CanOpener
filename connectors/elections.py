@@ -44,7 +44,11 @@ class ElectionsConnector(ConnectorBase):
             na_values=["null", ""],
             low_memory=False,
         )
-        df = df.drop_duplicates()
+        # B0.3: byte-identical rows are kept, not dropped. Elections Canada's
+        # per-candidate official totals match the file WITH those repeats in
+        # (9 of the 12 affected candidates match exactly only when kept, 0
+        # only when dropped), so they are real separate gifts, not data-entry
+        # doubles. The _key row counter below keeps their record ids unique.
         keycols = [
             "Form ID",
             "Part Number of Return",

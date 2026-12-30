@@ -119,11 +119,16 @@ def travel_expected(src: pathlib.Path) -> tuple[int, float]:
 
 def elections_expected(src: pathlib.Path) -> tuple[int, float]:
     f = src / "PoliticalFinance" / "od_cntrbtn_audt_e.csv"
-    df = _read_csv(f).drop_duplicates()
+    # B0.3: byte-identical rows are KEPT, not dropped — Elections Canada's
+    # per-candidate official totals match the file WITH the repeats in
+    # (9 of the 12 affected candidates match exactly only when kept, 0 only
+    # when dropped), so they are real separate gifts. No drop_duplicates().
+    df = _read_csv(f)
     # R2-16 fold: a contribution directed to a leadership contest is
     # reported once per contestant (and on more than one return); count
     # each physical contribution once — the first leadership row per
     # (contributor name, postal, recipient, date, amount) in file order
+    # (this also absorbs byte-identical leadership repeats)
     contest = df["Leadership contestant"].fillna("").str.strip()
     recipient = df["Recipient"].fillna("").str.strip()
     lc = (contest != "") & (recipient != "")
