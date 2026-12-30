@@ -108,8 +108,92 @@ def count_where(df: pd.DataFrame, col: str) -> int:
 
 
 def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
+    # B1 fold: one contract (department + procurement_id) is reported once per
+    # quarter. Re-derive the same fold the connector applies, independently. A
+    # group folds to its most recent reporting period when it is one contract:
+    # constant original_value (within $1), or no original_value but exactly one
+    # contract_date across all rows. Amount: (b) = original_value +
+    # SUM(amendment_value) when the group carries its Contract row
+    # (instrument_type 'C'), else (a) = the surviving row's contract_value.
+    # Placeholder procurement ids are never folded.
+    import re
+
     df = _read_csv(src / "contracts.csv")
-    return count_where(df, "reference_number"), float(_num(df["contract_value"]).fillna(0).sum())
+    df = df[df["reference_number"].fillna("").str.strip() != ""]
+    w = pd.DataFrame(
+        {
+            "cv": _num(df["contract_value"]),
+            "ov": _num(df["original_value"]),
+            "av": _num(df["amendment_value"]),
+            "pid": df["procurement_id"].fillna("").str.strip(),
+            "dept": df["owner_org_title"].fillna("").str.strip(),
+            "ref": df["reference_number"].fillna("").str.strip(),
+            "it": df["instrument_type"].fillna("").str.strip().str.upper(),
+            "cd": df["contract_date"].fillna("").str.strip(),
+        }
+    )
+
+    def is_ph(p: str) -> bool:
+        if p == "":
+            return True
+        su = p.upper()
+        return su in {"NULL", "N/A", "NA", "0", "1", "ACQUISITION CARD"} or re.fullmatch(r"#+", p) is not None
+
+    def period(r: str):
+        m = re.match(r"^(?:C-?)?(\d{4})-(\d{4})-Q([1-4])(?:-(\d+))?$", r, re.IGNORECASE)
+        return (int(m.group(2)), int(m.group(3)), int(m.group(4)) if m.group(4) else 0) if m else (0, 0, 0)
+
+    w["ph"] = w["pid"].map(is_ph)
+    ppd = w["ref"].map(period)
+    w["py"] = [t[0] for t in ppd]
+    w["pq"] = [t[1] for t in ppd]
+    w["ps"] = [t[2] for t in ppd]
+    w["gk"] = list(zip(w["dept"], w["pid"]))
+    w["amt"] = w["cv"].fillna(0.0)
+
+    np_ = w[~w["ph"]].copy()
+    np_["gs"] = np_.groupby("gk")["pid"].transform("size")
+    multi = np_[np_["gs"] >= 2]
+    if not multi.empty:
+        m2 = multi.assign(_cdne=(multi["cd"] != ""), _isc=(multi["it"] == "C").astype(int))
+        agg = m2.groupby("gk").agg(omin=("ov", "min"), omax=("ov", "max"), ocnt=("ov", "count"), hasC=("_isc", "sum")).reset_index()
+        agg["avsum"] = agg["gk"].map(m2.assign(a0=m2["av"].fillna(0)).groupby("gk")["a0"].sum())
+        agg["ndates_ne"] = agg["gk"].map(m2[m2["_cdne"]].groupby("gk")["cd"].nunique())
+        agg["has_original"] = agg["ocnt"] >= 1
+        agg["fold"] = (
+            (agg["has_original"] & ((agg["omax"] - agg["omin"]) <= 1.0))
+            | (~agg["has_original"] & (agg["ndates_ne"] == 1))
+        )
+        mc = multi.dropna(subset=["ov"]).groupby(["gk", "ov"]).size().reset_index(name="c")
+        mc = mc.sort_values(["gk", "c", "ov"], ascending=[True, False, True]).drop_duplicates("gk", keep="first")
+        mode_ov = dict(zip(mc["gk"], mc["ov"]))
+        fold = agg[agg["fold"]]
+        fomap = {
+            g: (mode_ov.get(g, float("nan")), av, bool(hc), bool(ho))
+            for g, av, hc, ho in zip(fold["gk"], fold["avsum"], fold["hasC"], fold["has_original"])
+        }
+        surv = (
+            multi.sort_values(["py", "pq", "ps", "ref"], kind="mergesort")
+            .groupby("gk")
+            .tail(1)
+        )
+        surv = surv[surv["gk"].isin(set(fold["gk"]))]
+        surv_amt = {}
+        for idx, s in surv.iterrows():
+            ov_mode, avsum, hasC, has_original = fomap[s["gk"]]
+            a = s["cv"]
+            b = round(float(ov_mode) + float(avsum), 2) if has_original else float("nan")
+            if has_original and hasC:
+                amount = b if pd.notna(b) else (a if pd.notna(a) else 0.0)
+            else:
+                amount = a if pd.notna(a) else (b if pd.notna(b) else 0.0)
+            if not pd.notna(amount):
+                amount = 0.0
+            surv_amt[idx] = round(float(amount), 2)
+        w.loc[list(surv_amt), "amt"] = pd.Series(surv_amt)
+        drop = set(multi[multi["gk"].isin(set(fold["gk"]))].index) - set(surv.index)
+        w = w.drop(index=list(drop))
+    return len(w), float(w["amt"].fillna(0.0).sum())
 
 
 def travel_expected(src: pathlib.Path) -> tuple[int, float]:
@@ -162,9 +246,9 @@ def main() -> int:
         "grants": grants_expected(src / "grants"),
         "ati": ati_expected(src / "ati"),
         "elections": elections_expected(src / "elections"),
+        "contracts_pd": contracts_pd_expected(src / "contracts_pd"),
     }
     clean = {
-        "contracts_pd": contracts_pd_expected(src / "contracts_pd"),
         "travel": travel_expected(src / "travel"),
         "lobbying_reg": lobbying_reg_expected(src / "lobbying_reg"),
     }

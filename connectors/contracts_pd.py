@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 import duckdb
@@ -32,6 +33,139 @@ class ContractsPDConnector(ConnectorBase):
         self.snapshot_at = datetime.fromisoformat(snapshot_at) if snapshot_at else None
         self.fetch_method = fetch_method
 
+    @staticmethod
+    def _fold_amendments(df: pd.DataFrame) -> pd.DataFrame:
+        """Collapse per-reporting-period rows of one contract into a single record.
+
+        One contract is reported once per quarter; each row carries the cumulative
+        contract_value for that period, so the raw rows over-count. A contract is
+        identified by department (owner_org_title) + procurement_id. A group folds to
+        its most recent reporting period only when it is one contract: it carries a
+        constant original_value (within $1) across its rows, or it has no
+        original_value but exactly one contract_date on every row. Otherwise the
+        shared id hides unrelated contracts and it is left unfolded.
+
+        Amount rule: (a) = the surviving row's contract_value; (b) = original_value
+        + SUM(amendment_value). If the group contains its original Contract row
+        (instrument_type 'C') the amount is (b); if it has only Amendment rows (no
+        'C') the amount is (a). Both figures and a 'department_figures_disagree'
+        flag are stored on every folded record. Placeholder procurement ids (empty,
+        NULL, N/A, NA, 0, 1, all-#, Acquisition Card) are never folded.
+        """
+        d = df.copy()
+        d["cv"] = pd.to_numeric(d["contract_value"], errors="coerce")
+        d["ov"] = pd.to_numeric(d["original_value"], errors="coerce")
+        d["av"] = pd.to_numeric(d["amendment_value"], errors="coerce")
+        d["_pid"] = d["procurement_id"].fillna("").astype(str).str.strip()
+        d["_dept"] = d["owner_org_title"].fillna("").astype(str).str.strip()
+        d["_ref"] = d["reference_number"].fillna("").astype(str).str.strip()
+        d["_cd"] = d["contract_date"].fillna("").astype(str).str.strip()
+        d["_it"] = d["instrument_type"].fillna("").astype(str).str.strip().str.upper()
+
+        def is_ph(p: str) -> bool:
+            if p == "":
+                return True
+            su = p.upper()
+            return su in {"NULL", "N/A", "NA", "0", "1", "ACQUISITION CARD"} or re.fullmatch(r"#+", p) is not None
+
+        def period(ref: str):
+            # leading 'C' is optional: some rows carry the reference as
+            # C-YYYY-YYYY-Qn-seq, some CYYYY-YYYY-Qn-seq, some YYYY-YYYY-Qn-seq
+            m = re.match(r"^(?:C-?)?(\d{4})[-](\d{4})[-]Q([1-4])(?:-(\d+))?$", ref, re.IGNORECASE)
+            if m:
+                return (int(m.group(2)), int(m.group(3)), int(m.group(4)) if m.group(4) else 0)
+            return (0, 0, 0)
+
+        d["_ph"] = d["_pid"].map(is_ph)
+        ppd = d["_ref"].map(period)
+        d["_py"] = [t[0] for t in ppd]
+        d["_pq"] = [t[1] for t in ppd]
+        d["_ps"] = [t[2] for t in ppd]
+        d["_gkey"] = list(zip(d["_dept"], d["_pid"]))
+
+        d["fold_amount"] = d["cv"]
+        d["fold_rows"] = 1
+        d["fold_a"] = float("nan")
+        d["fold_b"] = float("nan")
+        d["fold_ov"] = float("nan")
+        d["fold_amend_sum"] = float("nan")
+        d["fold_rule"] = ""
+        d["fold_disagree"] = False
+
+        _helper = ["cv", "ov", "av", "_pid", "_dept", "_ref", "_cd", "_it", "_ph", "_py", "_pq", "_ps", "_gkey"]
+
+        def _clean(frame):
+            return frame.drop(columns=[c for c in _helper if c in frame.columns])
+
+        np_ = d[~d["_ph"]].copy()
+        np_["_gs"] = np_.groupby("_gkey")["_pid"].transform("size")
+        multi = np_[np_["_gs"] >= 2]
+        if multi.empty:
+            return _clean(d)
+
+        m2 = multi.assign(_cdne=(multi["_cd"] != ""), _isc=(multi["_it"] == "C").astype(int))
+        agg = m2.groupby("_gkey").agg(size=("_ref", "size"), ov_min=("ov", "min"), ov_max=("ov", "max"), ov_cnt=("ov", "count"), hasC=("_isc", "sum")).reset_index()
+        agg["av_sum"] = agg["_gkey"].map(m2.assign(_av0=m2["av"].fillna(0)).groupby("_gkey")["_av0"].sum())
+        agg["ndates_ne"] = agg["_gkey"].map(m2[m2["_cdne"]].groupby("_gkey")["_cd"].nunique())
+        agg["has_original"] = agg["ov_cnt"] >= 1
+        agg["foldable"] = (
+            (agg["has_original"] & ((agg["ov_max"] - agg["ov_min"]) <= 1.0))
+            | (~agg["has_original"] & (agg["ndates_ne"] == 1))
+        )
+
+        mc = multi.dropna(subset=["ov"]).groupby(["_gkey", "ov"]).size().reset_index(name="cnt")
+        mc = mc.sort_values(["_gkey", "cnt", "ov"], ascending=[True, False, True]).drop_duplicates("_gkey", keep="first")
+        mode_ov = dict(zip(mc["_gkey"], mc["ov"]))
+        foldable = agg[agg["foldable"]]
+        foldable = foldable.assign(ov_mode=foldable["_gkey"].map(mode_ov))
+        foldable_gkeys = set(foldable["_gkey"])
+
+        # most recent reporting period row per foldable group (parsed ref, not string order)
+        surv = (
+            multi.sort_values(["_py", "_pq", "_ps", "_ref"], ascending=True, kind="mergesort")
+            .groupby("_gkey")
+            .tail(1)
+        )
+        surv = surv[surv["_gkey"].isin(foldable_gkeys)]
+        fi_map = {
+            row["_gkey"]: (row["ov_mode"], row["av_sum"], int(row["size"]), bool(row["has_original"]), int(row["hasC"]))
+            for _, row in foldable.iterrows()
+        }
+
+        fold_amt, fold_a, fold_b, fold_ov, fold_as, fold_rows, fold_rule, fold_disagree = {}, {}, {}, {}, {}, {}, {}, {}
+        for idx, srow in surv.iterrows():
+            ov_mode, av_sum, size, has_original, hasC = fi_map[srow["_gkey"]]
+            a = srow["cv"]
+            b = round(float(ov_mode) + float(av_sum), 2) if has_original else float("nan")
+            if has_original and hasC:
+                amount = b if pd.notna(b) else (a if pd.notna(a) else 0.0)
+                rule = "orig_plus_amendments"
+            else:
+                amount = a if pd.notna(a) else (b if pd.notna(b) else 0.0)
+                rule = "latest_contract_value"
+            if not pd.notna(amount):
+                amount = 0.0
+            fold_amt[idx] = round(float(amount), 2)
+            fold_a[idx] = float(a) if pd.notna(a) else float("nan")
+            fold_b[idx] = b
+            fold_ov[idx] = float(ov_mode) if has_original else float("nan")
+            fold_as[idx] = round(float(av_sum), 2)
+            fold_rows[idx] = size
+            fold_rule[idx] = rule
+            fold_disagree[idx] = bool(pd.notna(a) and pd.notna(b) and abs(a - b) > 1.0)
+
+        d.loc[list(fold_amt), "fold_amount"] = pd.Series(fold_amt, dtype=float)
+        d.loc[list(fold_a), "fold_a"] = pd.Series(fold_a, dtype=float)
+        d.loc[list(fold_b), "fold_b"] = pd.Series(fold_b, dtype=float)
+        d.loc[list(fold_ov), "fold_ov"] = pd.Series(fold_ov, dtype=float)
+        d.loc[list(fold_as), "fold_amend_sum"] = pd.Series(fold_as, dtype=float)
+        d.loc[list(fold_rows), "fold_rows"] = pd.Series(fold_rows, dtype=int)
+        d.loc[list(fold_rule), "fold_rule"] = pd.Series(fold_rule)
+        d.loc[list(fold_disagree), "fold_disagree"] = pd.Series(fold_disagree, dtype=bool)
+
+        drop = multi[multi["_gkey"].isin(foldable_gkeys)].index.difference(surv.index)
+        return _clean(d.drop(index=list(drop)))
+
     def load(self, con: duckdb.DuckDBPyConnection) -> None:
         df = pd.read_csv(
             self._csv(),
@@ -40,6 +174,7 @@ class ContractsPDConnector(ConnectorBase):
             keep_default_na=False,
             na_values=["null", ""],
         )
+        df = self._fold_amendments(df)
         # materialize the frame once (with the record id precomputed) and
         # point every insert at the temp table (S6)
         con.register("cprd_df", df)
@@ -74,7 +209,7 @@ class ContractsPDConnector(ConnectorBase):
                 'Contract ' || "reference_number" || ': ' || COALESCE(NULLIF(TRIM("vendor_name"), ''), '(vendor n/a)')
                     || ' — ' || COALESCE(NULLIF(TRIM("buyer_name"), ''), 'unknown department')
                     || ': ' || LEFT(COALESCE(NULLIF(TRIM("description_en"), ''), 'no description'), 90),
-                NULLIF(TRIM("contract_value"), '')::NUMERIC,
+                "fold_amount"::NUMERIC,
                 'CAD',
                 FALSE,
                 to_json({
@@ -91,7 +226,14 @@ class ContractsPDConnector(ConnectorBase):
                     'economic_object_code': NULLIF(TRIM("economic_object_code"), ''),
                     'reporting_period': NULLIF(TRIM("reporting_period"), ''),
                     'indigenous_business': NULLIF(TRIM("indigenous_business"), ''),
-                    'trade_agreement': NULLIF(TRIM("trade_agreement"), '')
+                    'trade_agreement': NULLIF(TRIM("trade_agreement"), ''),
+                    'amendment_chain_rows': "fold_rows",
+                    'folded_original_value': CASE WHEN "fold_rows" > 1 THEN "fold_ov" END,
+                    'amendments_sum': CASE WHEN "fold_rows" > 1 THEN "fold_amend_sum" END,
+                    'latest_contract_value': CASE WHEN "fold_rows" > 1 THEN "fold_a" END,
+                    'orig_plus_amendments': CASE WHEN "fold_rows" > 1 THEN "fold_b" END,
+                    'amount_rule': CASE WHEN "fold_rows" > 1 THEN "fold_rule" END,
+                    'department_figures_disagree': CASE WHEN "fold_rows" > 1 THEN "fold_disagree" ELSE FALSE END
                 })
             FROM cprd
             WHERE NULLIF(TRIM("reference_number"), '') IS NOT NULL
