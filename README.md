@@ -199,6 +199,14 @@ resumes over files already downloaded).
 Search is cross-source by default: one keyword, one entity name, or one
 amount threshold runs across everything you've downloaded.
 
+**Data attribution and licensing.** Contains information licensed under the
+Open Government Licence – Canada (OGL-CA), drawn from the federal open-data
+sources listed above (Treasury Board proactive disclosure, Estimates, Elections
+Canada, Statistics Canada, Corporations Canada and the departmental files). The
+Elections Canada contributions data (donor names, cities, postal codes) is
+published by Elections Canada and must not be used to solicit or encourage
+political contributions or donations.
+
 ## The app
 
 - **Search** — two fields with different jobs (press `?` for the full guide):

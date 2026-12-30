@@ -44,6 +44,9 @@ Source: "..\dist\CanOpener\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 ; Kept in the app folder, not {tmp}, so the app can install the runtime on
 ; first launch if the install-time run doesn't get a chance to.
 Source: "..\webview2-bootstrapper.exe"; DestDir: "{app}"; DestName: "webview2-bootstrapper.exe"
+; B5: the Microsoft component notices (VC++ runtime + WebView2) live beside
+; the app in the install folder.
+Source: "windows-notices.md"; DestDir: "{app}"; DestName: "NOTICES.md"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
