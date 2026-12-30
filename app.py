@@ -399,6 +399,183 @@ def _serve(app, host: str, port: int, servers: list) -> None:
     s.serve_forever()
 
 
+class _ReportBridge:
+    """Native save helpers for the record report (desktop window only)."""
+
+    def __init__(self) -> None:
+        self.window = None
+
+    def _basename(self, name: str) -> str:
+        name = str(name or "").strip()
+        return pathlib.PurePath(name).name or "canopener-report.png"
+
+    def _pywebview_save(self, name: str):
+        try:
+            import webview
+        except Exception:
+            return "error"
+        fn = getattr(self.window, "create_file_dialog", None)
+        if not callable(fn):
+            return "error"
+        try:
+            result = fn(
+                webview.FileDialog.SAVE,
+                save_filename=name,
+                file_types=("PNG image (*.png)",),
+            )
+        except Exception:
+            return "error"
+        if not result:
+            return None
+        return str(result[0])
+
+    def _tk_save(self, name: str):
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+
+            root = tk.Tk()
+            root.withdraw()
+            path = filedialog.asksaveasfilename(
+                title="Save report",
+                defaultextension=".png",
+                initialfile=name,
+                filetypes=[("PNG image", "*.png")],
+            )
+            root.destroy()
+            return str(path) if path else None
+        except Exception:
+            return None
+
+    def _windows_save(self, name: str):
+        try:
+            import ctypes
+
+            ctypes.windll.ole32.CoInitializeEx(None, 2)
+            import clr
+
+            clr.AddReference("System.Windows.Forms")
+            import System.Windows.Forms as WinForms
+
+            dlg = WinForms.SaveFileDialog()
+            dlg.Title = "Save report"
+            dlg.Filter = "PNG image (*.png)|*.png"
+            dlg.FileName = name
+            dlg.AddExtension = True
+            dlg.DefaultExt = "png"
+            if int(dlg.ShowDialog()) == 1:
+                return str(dlg.FileName)
+            return None
+        except Exception:
+            return self._tk_save(name)
+
+    def _mac_save(self, name: str):
+        try:
+            import subprocess
+
+            script = f'choose save name default name "{name}" with prompt "Save report"'
+            p = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=120)
+            if p.returncode == 0 and p.stdout.strip():
+                return p.stdout.strip()
+            return None
+        except Exception:
+            return self._tk_save(name)
+
+    def _linux_save(self, name: str):
+        import shutil
+        import subprocess
+
+        home = str(pathlib.Path.home())
+        candidates = (
+            ["zenity", "--save", "--title=Save report", "--file-filter=PNG image (*.png)", f"--filename={home}/{name}"],
+            ["kdialog", "--getsavefilename", f"{home}/{name}", "PNG image (*.png)", "--title=Save report"],
+        )
+        for cmd in candidates:
+            if not shutil.which(cmd[0]):
+                continue
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            except Exception:
+                continue
+            if p.returncode == 0 and p.stdout.strip():
+                return p.stdout.strip()
+            if p.returncode not in (0, 127):
+                return None
+        return self._tk_save(name)
+
+    def _downloads_save(self, name: str) -> str:
+        d = pathlib.Path.home() / "Downloads"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / name
+        i = 1
+        while p.exists():
+            p = d / f"{p.stem}-{i}{p.suffix}"
+            i += 1
+        return str(p)
+
+    def _save_path(self, name: str):
+        import sys
+
+        name = self._basename(name)
+        if self.window is not None:
+            result = self._pywebview_save(name)
+            if result is None:
+                return None
+            if result != "error":
+                return result
+        if sys.platform == "win32":
+            path = self._windows_save(name)
+        elif sys.platform == "darwin":
+            path = self._mac_save(name)
+        else:
+            path = self._linux_save(name)
+        if path:
+            return str(path)
+        return self._downloads_save(name)
+
+    def save_png(self, data_url: str, default_name: str):
+        import base64
+
+        try:
+            if not isinstance(data_url, str) or not data_url.startswith("data:image/png;base64,"):
+                return {"error": "The report image was not ready."}
+            payload = base64.b64decode(data_url.split(",", 1)[1], validate=True)
+        except Exception as e:
+            return {"error": f"Could not read the report image: {e}"}
+        try:
+            path = self._save_path(default_name)
+        except Exception as e:
+            return {"error": f"Could not open the save dialog: {e}"}
+        if not path:
+            return None
+        try:
+            pathlib.Path(path).write_bytes(payload)
+        except OSError as e:
+            return {"error": f"Could not save the file: {e}"}
+        return {"path": str(path)}
+
+    def open_folder(self, path: str) -> None:
+        import shutil
+        import subprocess
+        import sys
+
+        p = pathlib.Path(str(path or ""))
+        if not p.exists():
+            return
+        folder = p.parent if p.suffix else p
+        try:
+            if sys.platform == "win32":
+                subprocess.Popen(["explorer", str(folder)])
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(folder)])
+            elif shutil.which("xdg-open"):
+                subprocess.Popen(["xdg-open", str(folder)])
+            elif shutil.which("gio"):
+                subprocess.Popen(["gio", "open", str(folder)])
+        except Exception:
+            pass
+
+
 def run_window(db_path: str, port: int) -> None:
     import os
     import threading
@@ -425,7 +602,15 @@ def run_window(db_path: str, port: int) -> None:
             time.sleep(0.2)
     # the WinForms backend does System.Drawing.Icon(path), which rejects PNGs
     icon = ROOT / "app" / "static" / "img" / ("logo.ico" if os.name == "nt" else "logo-256.png")
-    window = webview.create_window("CanOpener", f"http://127.0.0.1:{port}", width=1500, height=950)
+    report_bridge = _ReportBridge()
+    window = webview.create_window(
+        "CanOpener",
+        f"http://127.0.0.1:{port}",
+        width=1500,
+        height=950,
+        js_api=report_bridge,
+    )
+    report_bridge.window = window
     # the web UI's Stop button stops the server; the window itself has to be
     # destroyed from the Python side — JS window.close() cannot close a
     # WebView2 main window, so without this the app would sit with a dead

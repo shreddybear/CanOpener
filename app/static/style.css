@@ -175,7 +175,14 @@ table.grid tr.clickable { cursor: pointer; }
   padding: 9px 18px; border-radius: 9px; font-size: 13px; z-index: 50; opacity: 0;
   transition: opacity .25s; pointer-events: none;
 }
-#toast.show { opacity: 1; }
+#toast.show { opacity: 1; pointer-events: auto; }
+#toast.ok { border-color: var(--ok); }
+#toast.err { border-color: var(--bad); }
+#toast.has-action button {
+  margin-left: 14px; padding: 3px 10px; font-size: 12px;
+  border-radius: 6px; background: var(--panel); cursor: pointer;
+}
+#toast.has-action button:hover { border-color: var(--acc); }
 .srcdetail { margin-top: 16px; }
 .srcdetail .panel { margin-top: 10px; }
 a { color: var(--acc); }
@@ -407,3 +414,26 @@ a { color: var(--acc); }
 }
 .cwin-actions button:hover { border-color: var(--acc); }
 .cwin-actions button.primary { background: var(--acc); border-color: var(--acc); color: #08111f; font-weight: 700; }
+
+@media print {
+  body { background: #fff; }
+  body > *:not(#reportmodal) { display: none !important; }
+  #reportmodal {
+    position: absolute; inset: auto; display: block !important;
+    background: #fff; padding: 0;
+  }
+  .reportwin {
+    width: auto; height: auto; max-width: none; max-height: none;
+    display: block; overflow: visible;
+    background: #fff; border: none; border-radius: 0; box-shadow: none;
+  }
+  .cwin-head, .cwin-tools, .cwin-actions { display: none !important; }
+  .cwin-canvas {
+    display: block; overflow: visible; padding: 0; background: #fff;
+  }
+  #report-canvas {
+    width: min(100%, 1800px) !important;
+    height: auto !important;
+    box-shadow: none; cursor: default;
+  }
+}

@@ -228,10 +228,12 @@ political contributions or donations.
   — lobbying, travel, grants, contracts and a generic layout for the rest).
   Tools: **highlight** (rectangle / circle / any color / undo / clear),
   **layout modes** — Balanced, Who, Money, and **Evidence**, which surfaces
-  the full local provenance chain (dataset, fetch method, capture time,
-  snapshot, source URL, mirror) — and **zoom**. Out: **Copy image** to the
-  clipboard, **Copy as text** (clean structured text), or **Export PNG**.
-  Canvas-rendered, no libraries, fully offline.
+   the full local provenance chain (dataset, fetch method, capture time,
+   snapshot, source URL, mirror) — and **zoom**. Out: **Copy image** to the
+   clipboard, **Copy as text** (clean structured text), **Print / Save as
+   PDF**, or **Export PNG** (in the desktop window the PNG is saved through
+   the operating system’s save dialog, with an “Open folder” link afterwards;
+   in a browser it downloads). Canvas-rendered, no libraries, fully offline.
 - **Entity dossier** — click any entity anywhere (results, record report,
   candidates) for its dossier: all records across sources, totals, date range,
   name variants, merge history, and "appears with" (who else shows up in the

@@ -2,9 +2,10 @@
    Canvas-rendered "official sheet of record": paper sheet, ink + flag-red
    accents, masthead with a date stamp, identity strip, rule-separated
     sections, provenance stamp, footer with the theme colour. Zoom, highlight
-   (rectangle/circle/color/undo/clear), layout modes (Balanced / Who / Money /
-   Evidence — modes reorder + emphasize, non-focus sections fade), copy image,
-   copy as text, export PNG. No external libraries. */
+    (rectangle/circle/color/undo/clear), layout modes (Balanced / Who / Money /
+    Evidence — modes reorder + emphasize, non-focus sections fade), copy image,
+    copy as text, print / save as PDF, and a native PNG save in the desktop
+    window (browser download in a plain browser). No external libraries. */
 (function () {
   "use strict";
 
@@ -877,6 +878,84 @@
     return lines.join("\n");
   }
 
+  function safeRef() {
+    const r = st.rec;
+    const s = String(r.source_ref || r.record_id || "record").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+    return s || "record";
+  }
+
+  async function sheetCanvas(scale) {
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const H = totalH(st.layout, st.mode);
+    const out = document.createElement("canvas");
+    out.width = Math.round(W * scale);
+    out.height = Math.round(H * scale);
+    const ctx = out.getContext("2d");
+    ctx.save();
+    ctx.scale(scale, scale);
+    drawReport(ctx, st.layout, st.mode);
+    drawShapes(ctx);
+    ctx.restore();
+    return out;
+  }
+
+  function sheetDataUrl(scale) {
+    return sheetCanvas(scale).then((cv) => cv.toDataURL("image/png"));
+  }
+
+  function sheetBlob(scale) {
+    return sheetCanvas(scale).then((cv) => new Promise((res) => cv.toBlob(res, "image/png")));
+  }
+
+  async function sheetToVisible(scale) {
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const cv = $("report-canvas");
+    const H = totalH(st.layout, st.mode);
+    cv.width = Math.round(W * scale);
+    cv.height = Math.round(H * scale);
+    cv.style.width = cv.width + "px";
+    cv.style.height = cv.height + "px";
+    const ctx = cv.getContext("2d");
+    ctx.save();
+    ctx.scale(scale, scale);
+    drawReport(ctx, st.layout, st.mode);
+    drawShapes(ctx);
+    ctx.restore();
+  }
+
+  function browserDownload(dataUrl, name) {
+    const a = document.createElement("a");
+    a.download = name;
+    a.href = dataUrl;
+    a.click();
+  }
+
+  function nativeApi() {
+    if (!window.pywebview) return Promise.resolve(null);
+    if (window.pywebview.api) return Promise.resolve(window.pywebview.api);
+    return new Promise((resolve) => {
+      const t = setTimeout(() => resolve(window.pywebview ? window.pywebview.api || null : null), 2000);
+      window.addEventListener("pywebviewinitialization", () => {
+        clearTimeout(t);
+        resolve(window.pywebview ? window.pywebview.api || null : null);
+      }, { once: true });
+    });
+  }
+
+  function savedToast(path) {
+    toast(
+      "Saved to " + path,
+      "ok",
+      {
+        timeout: 7000,
+        action: {
+          label: "Open folder",
+          fn: () => nativeApi().then((api) => api && api.open_folder && api.open_folder(path)),
+        },
+      }
+    );
+  }
+
   function wire() {
     const cv = $("report-canvas");
     let start = null;
@@ -924,11 +1003,12 @@
     $("report-copyimg").addEventListener("click", async () => {
       if (!st) return;
       try {
-        const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+        const blob = await sheetBlob(2);
+        if (!blob) throw new Error("empty image");
         await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
         toast("Report image copied to the clipboard");
       } catch (e) {
-        toast("Clipboard image not available here — use Export PNG");
+        toast("Copy image was refused by the window — use Export PNG instead.");
       }
     });
     $("report-copytext").addEventListener("click", async () => {
@@ -940,21 +1020,64 @@
         toast("Text copy blocked: " + e.message);
       }
     });
-    $("report-export").addEventListener("click", () => {
+    $("report-print").addEventListener("click", async () => {
       if (!st) return;
-      const a = document.createElement("a");
-      const ref = (st.rec.source_ref || st.rec.record_id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
-      a.download = `canopener-report-${ref}.png`;
-      a.href = cv.toDataURL("image/png");
-      a.click();
+      const old = { w: cv.width, h: cv.height, sw: cv.style.width, sh: cv.style.height };
+      let restored = false;
+      const restore = () => {
+        if (restored) return;
+        restored = true;
+        cv.width = old.w;
+        cv.height = old.h;
+        cv.style.width = old.sw;
+        cv.style.height = old.sh;
+        if (st) render();
+      };
+      window.addEventListener("afterprint", restore, { once: true });
+      const safety = setTimeout(restore, 8000);
+      try {
+        await sheetToVisible(2);
+        window.print();
+      } catch (e) {
+        clearTimeout(safety);
+        restore();
+        toast("Print failed: " + e.message);
+      }
+    });
+    $("report-export").addEventListener("click", async () => {
+      if (!st) return;
+      const name = `canopener-report-${safeRef()}.png`;
+      let dataUrl = null;
+      try {
+        dataUrl = await sheetDataUrl(2);
+        const api = await nativeApi();
+        if (api && api.save_png) {
+          const res = await api.save_png(dataUrl, name);
+          if (res === null) return;
+          if (res && res.error) throw new Error(res.error);
+          if (res && res.path) {
+            savedToast(res.path);
+            return;
+          }
+        }
+        browserDownload(dataUrl, name);
+        toast("Export started");
+      } catch (e) {
+        if (!dataUrl) {
+          toast("Export failed: " + e.message);
+          return;
+        }
+        browserDownload(dataUrl, name);
+        toast("Export started (browser download)");
+      }
     });
     $("report-close").addEventListener("click", close);
     $("report-close2").addEventListener("click", close);
   }
 
   // toast is defined in app.js; fall back quietly
-  function toast(msg) {
-    if (window.toast) window.toast(msg);
+  function toast(msg, level, opts) {
+    if (window.toast) window.toast(msg, level, opts);
     else console.log(msg);
   }
 

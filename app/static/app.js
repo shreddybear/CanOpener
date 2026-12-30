@@ -148,12 +148,27 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
-function toast(msg) {
+function toast(msg, level, opts) {
   const t = $("toast");
   t.textContent = msg;
+  t.classList.remove("ok", "err", "has-action");
+  if (level === "ok") t.classList.add("ok");
+  if (level === "err") t.classList.add("err");
+  if (opts && opts.action) {
+    const b = document.createElement("button");
+    b.textContent = opts.action.label;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      t.classList.remove("show");
+      clearTimeout(t._h);
+      opts.action.fn();
+    });
+    t.appendChild(b);
+    t.classList.add("has-action");
+  }
   t.classList.add("show");
   clearTimeout(t._h);
-  t._h = setTimeout(() => t.classList.remove("show"), 2600);
+  t._h = setTimeout(() => t.classList.remove("show"), opts && opts.timeout ? opts.timeout : (opts && opts.action ? 6000 : 2600));
 }
 
 function modal(html) {
