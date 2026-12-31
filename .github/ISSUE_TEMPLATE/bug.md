@@ -21,5 +21,12 @@ Describe what you did and what went wrong.
 - CanOpener version (window title, or Help):
 - OS (Windows / macOS / Linux):
 
+**Startup log** (if it failed to start, or started then crashed)
+Attach the startup error log `canopener-error.log` from the CanOpener data
+folder:
+- Windows: `%LOCALAPPDATA%\CanOpener`
+- macOS: `~/Library/Application Support/CanOpener`
+- Linux: `~/.local/share/CanOpener`
+
 **Anything else**
 A screenshot, the console output, or the exact search you ran.

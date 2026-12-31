@@ -449,8 +449,9 @@ pick the template that fits:
 - **Found a bug?** — the **Bug report** template.
 - **A record looks wrong, off or missing?** — the **Wrong data** template,
   with the record's link, so it can be checked against the official source.
-  (CanOpener never edits a figure; it shows exactly what the official source
-  publishes.)
+  (CanOpener never changes a figure; amended contracts show the latest
+  official value, with their history; it shows exactly what the official
+  source publishes.)
 - **Want a data source we don't have?** — the **New source idea** template.
 - **Want to add a source yourself?** — read
   [`docs/adding-a-source.md`](docs/adding-a-source.md) and open a pull
@@ -458,6 +459,8 @@ pick the template that fits:
   `.github/CONTRIBUTING.md`.
 
 The templates live in `.github/ISSUE_TEMPLATE/`.
+
+No GitHub account? Message @ShreddyBear on X.
 
 ## Docs
 
