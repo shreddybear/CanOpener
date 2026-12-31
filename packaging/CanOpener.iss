@@ -193,7 +193,7 @@ begin
       mbInformation, MB_OK);
 end;
 
-{ P2-1: the uninstall removes only the install folder ({app}); CanOpener's
+(* the uninstall removes only the install folder ({app}); CanOpener's
   data (the database, the downloaded data and the startup error log, see
   desktop.py's data_dir) lives in a separate per-user folder,
   {localappdata}\CanOpener. The uninstall must offer to delete it too,
@@ -202,7 +202,7 @@ end;
   the confirm and the delete happen here, at the start of the usUninstall
   step - after the standard confirm page, before the app files are
   removed. A silent uninstall has no wizard to confirm on, so it leaves
-  the data alone. }
+  the data alone. *)
 
 { Recursive size of a directory tree, in bytes. Ok is False when the
   directory does not exist; a directory that exists but cannot be
