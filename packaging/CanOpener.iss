@@ -44,7 +44,7 @@ Source: "..\dist\CanOpener\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 ; Kept in the app folder, not {tmp}, so the app can install the runtime on
 ; first launch if the install-time run doesn't get a chance to.
 Source: "..\webview2-bootstrapper.exe"; DestDir: "{app}"; DestName: "webview2-bootstrapper.exe"
-; B5: the Microsoft component notices (VC++ runtime + WebView2) live beside
+; the Microsoft component notices (VC++ runtime + WebView2) live beside
 ; the app in the install folder.
 Source: "windows-notices.md"; DestDir: "{app}"; DestName: "NOTICES.md"; Flags: ignoreversion
 
@@ -206,7 +206,7 @@ end;
 
 { Recursive size of a directory tree, in bytes. Ok is False when the
   directory does not exist; a directory that exists but cannot be
-  enumerated still reports as present (size unknown). The five reserved
+  enumerated still reports as present (size unknown). The four reserved
   device names are skipped: DirExists answers True for them. }
 function DataDirSizeBytes(const Path: String; var Ok: Boolean): Int64;
 var
@@ -284,17 +284,15 @@ begin
     Result := BigToStr(Bytes div 1024) + ' KB';
 end;
 
-procedure CurUnstepChanged(CurUnStep: TUninstallStep);
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Cmd, DataDir: String;
+  DataDir: String;
   Bytes: Int64;
   Ok: Boolean;
 begin
-  if CurUnStep <> usUninstall then
+  if CurUninstallStep <> usUninstall then
     Exit;
-  Cmd := UpCase(ExpandConstant('{cmdline}'));
-  if (Pos('/SILENT', Cmd) > 0) or (Pos('/VERYSILENT', Cmd) > 0) then
-    Exit;
+  if UninstallSilent then Exit;
   DataDir := ExpandConstant('{localappdata}\CanOpener');
   if not DirExists(DataDir) then
     Exit;
@@ -305,7 +303,7 @@ begin
       + 'Say No if you might reinstall CanOpener - the data will be kept, and a reinstall will use it.',
       mbConfirmation, MB_YESNO) = IDYES then
   begin
-    if DelTree(DataDir) then
+    if DelTree(DataDir, True, True, True) then
       MsgBox('CanOpener''s data has been deleted.', mbInformation, MB_OK)
     else
       MsgBox('Some of CanOpener''s data could not be deleted, probably because CanOpener is still running and holding its files. Close CanOpener, then delete the folder manually:' + #13#10#13#10
