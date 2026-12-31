@@ -259,7 +259,7 @@ jobs:
           - **CanOpener-${{ needs.meta.outputs.tag }}.zip** — the source, for the launch/install.sh / launch/install.bat route
 
           The installers carry the app only, not the data: after first launch
-          the app asks how you want to get the data (full bundle, per-source
+          the app asks how you want to get the data (per-source
           prebuilt sets, official files, or live-only).
 
           - Windows: the installer sets up the WebView2 runtime if it is missing.
@@ -269,8 +269,9 @@ jobs:
             bundled Qt (GPLv3) components.
           - macOS/Windows data lives in the per-user application-support folder.
 
-          The full dataset (25 sources, 13,082,836 records) is published in
-          the [data-2026-12-23 release](https://github.com/shreddybear/CanOpener/releases/tag/data-2026-12-23).
+          The open dataset (24 sources, 12,528,488 records, with SCHEMA.md,
+          PROVENANCE.md and SHA256SUMS) is published in the
+          [data-2026-12-30 release](https://github.com/shreddybear/CanOpener/releases/tag/data-2026-12-30).
           EOF
       - name: Create release
         env:
