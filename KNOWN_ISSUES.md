@@ -3,6 +3,12 @@
 Things we know are not fully right or not finished, that are not being fixed
 right now. Each says what it is, how big it is, and what would close it.
 
+## Reinstalling over an existing install is slow
+
+Reinstalling all sources over an existing install can take hours and may look
+frozen. For now, to refresh data, rename the CanOpener data folder and do a
+fresh install.
+
 ## contracts_pd — "department figures disagree" (23,263 records)
 
 The contracts_pd fold sets the amount to `(a)` — the latest reported
