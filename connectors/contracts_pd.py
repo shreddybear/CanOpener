@@ -229,7 +229,7 @@ class ContractsPDConnector(ConnectorBase):
                 now(),
                 ?,
                 sha256("reference_number" || '|' || COALESCE("vendor_name", '') || '|' || COALESCE("contract_value", '')),
-                LEFT(COALESCE(NULLIF(TRIM("comments_en"), ''), NULLIF(TRIM("description_en"), ''), NULLIF(TRIM("economic_object_code"), ''), 'no description'), 90)
+                COALESCE(NULLIF(TRIM("comments_en"), ''), NULLIF(TRIM("description_en"), ''), NULLIF(TRIM("economic_object_code"), ''), 'no description')
                     || ' — ' || COALESCE(NULLIF(TRIM("vendor_name"), ''), '(vendor n/a)'),
                 "fold_amount"::NUMERIC,
                 'CAD',

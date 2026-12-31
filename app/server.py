@@ -617,6 +617,12 @@ def create_app(db_path: str) -> Flask:
         # LLM-assisted one would register itself and be selectable here.
         provider = (request.args.get("provider") or "").strip()
         r["narrative"] = narr_mod.narrative(r, r["mentions"], provider or None).as_dict()
+        # the provenance Fetch line needs to know how this source got here:
+        # a prebuilt record says so with its capture date and data release
+        inst = _one(con, "SELECT install_method FROM sources WHERE source_id = ?", [r["source_id"]])
+        r["install_method"] = inst["install_method"] if inst else None
+        if r["install_method"] == "prebuilt":
+            r["data_tag"] = pieces_mod.TAG
         return jsonify(r)
 
     @app.route("/api/live/<section>", methods=["POST"])

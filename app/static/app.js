@@ -3,6 +3,62 @@ const fmtMoney = (v) => v == null ? "" : new Intl.NumberFormat("en-CA", { maximu
 const fmtDate = (v) => v ? String(v).slice(0, 10) : "";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+// humanize a raw field key by rule, not a list: separators to spaces,
+// sentence case ("reporting_period" -> "Reporting period")
+const humanizeKey = (k) => {
+  const s = String(k).replace(/[_-]+/g, " ").trim();
+  if (!s) return "";
+  return s.split(/\s+/).map((w, i) => (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase())).join(" ");
+};
+// a number (or numeric string) in a field that is not a plain counter
+// reads as currency; counters (pages, votes, *_number, …) pass through
+const NONMONEY_KEY = /^(pages?|months?|votes?|naics|rate$|units$|\w+numbers?|\w*count$|\w*index$|\w*year$|fy$|parliament$|session$|sittings?$|\w*readings?|\w*codes?|\w*ids?)$/i;
+const moneyShow = (key, v) => {
+  if (typeof v === "boolean" || v == null || v === "") return null;
+  const s = String(v).replace(/[$,\s%]/g, "");
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+  if (NONMONEY_KEY.test(String(key).replace(/[\s_-]+/g, ""))) return null;
+  return "$" + Number(s).toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+};
+// fold flags read as plain sentences, only when set
+const FLAG_SENTENCE = {
+  department_figures_disagree: "The department's figures for this contract disagree; see Amendments",
+  possible_keying_error: "A possible keying error — one reported value for this contract is more than 100 times the median of the others",
+};
+// one [label, value] pair per extra field; null = the field never shows
+const extraItem = (k, v) => {
+  if (k === "amendment_history" || k === "content") return null;
+  if (typeof v === "boolean") {
+    if (!v) return null;
+    if (FLAG_SENTENCE[k]) return [null, FLAG_SENTENCE[k]];
+    return [humanizeKey(k), "yes"];
+  }
+  if (k === "amendment_chain_rows") {
+    const n = Number(v);
+    if (!(n > 1)) return null;
+    return [null, "Reported as " + n + " rows in the official file, folded into this one record"];
+  }
+  if (v == null || v === "" || (Array.isArray(v) && !v.length)) return null;
+  let val;
+  if (Array.isArray(v)) val = v.join(", ");
+  else if (v && typeof v === "object") val = Object.entries(v).map(([a, b]) => a + ": " + b).join("; ");
+  else { const m = moneyShow(k, v); val = m != null ? m : v; }
+  return [humanizeKey(k), val];
+};
+// what the provenance Fetch line says about where this record came from
+const fetchNote = (r) => {
+  if (r.install_method === "prebuilt") {
+    const d = r.capture_date ? String(r.capture_date).slice(0, 10) : "an unknown date";
+    return "built from the official file on " + d + "; installed from release " + (r.data_tag || "the bundled data release");
+  }
+  return {
+    bulk_live: "fetched live from the official host",
+    bulk_archived: "archived copy of the official file",
+    on_demand: "fetched live from the official host",
+    user_supplied: "file provided by the user",
+  }[r.fetch_method] || r.fetch_method || "—";
+};
+
 /* ---------- console ---------- */
 const CLOG_MAX = 300;
 let clogLines = [];
@@ -562,8 +618,12 @@ $("btn-preset").addEventListener("click", async () => {
 async function openRecord(id) {
   const r = await api("/api/record/" + id);
   const hist = Array.isArray(r.extra?.amendment_history) ? r.extra.amendment_history : null;
-  const extra = Object.entries(r.extra || {}).filter(([k, v]) => v != null && v !== "" && k !== "amendment_history").map(([k, v]) =>
-    `<span class="k">${esc(k.replace(/_/g, " "))}</span><span class="v">${Array.isArray(v) ? esc(v.join(", ")) : esc(v)}</span>`).join("");
+  const extra = Object.entries(r.extra || {})
+    .map(([k, v]) => extraItem(k, v))
+    .filter((it) => it != null)
+    .map(([k, v]) => k
+      ? `<span class="k">${esc(k)}</span><span class="v">${esc(v)}</span>`
+      : `<span class="v kv-wide">${esc(v)}</span>`).join("");
   const histHtml = hist ? `<h3>Amendment history</h3><div class="kv">${hist.map(h =>
     `<span class="k">${esc(String(h.amendment_number) === "0" || h.amendment_number == null ? "Original" : "Amendment " + h.amendment_number)}</span>
       <span class="v mono">${esc(h.amendment_date || h.agreement_start_date || "—")}${h.agreement_value != null ? ` · $${fmtMoney(h.agreement_value)}` : ""}${h.contract_amount != null ? ` · $${fmtMoney(h.contract_amount)}` : ""}${h.agreement_end_date ? ` · ends ${esc(h.agreement_end_date)}` : ""}</span>`
@@ -591,7 +651,7 @@ async function openRecord(id) {
     </div>
     <h3>Provenance</h3>
     <div class="kv">
-      <span class="k">Fetch method</span><span class="v mono">${esc(r.fetch_method)}</span>
+      <span class="k">Fetch</span><span class="v">${esc(fetchNote(r))}</span>
       <span class="k">Captured</span><span class="v mono">${esc(r.capture_date || "")}</span>
       ${r.snapshot_at ? `<span class="k">Snapshot</span><span class="v mono">${esc(r.snapshot_at)}</span>` : ""}
       <span class="k">Source URL</span><span class="v">${r.source_url ? `<a href="${esc(r.source_url)}" target="_blank" rel="noopener">${esc(r.source_url)}</a>` : "—"}</span>
@@ -1014,7 +1074,7 @@ async function loadWatch() {
       <td class="dim">${esc(h.source_id)}</td>
       <td class="dim">${h.record_date || '—'}</td>
       <td>${h.amount != null ? "$" + Number(h.amount).toLocaleString() : '—'}</td>
-      <td><a href="#" data-open="${esc(h.record_id)}" title="${esc((h.title || '').slice(0, 120))}">${esc((h.title || '(untitled)').slice(0, 46))}${(h.title || '').length > 46 ? '…' : ''}</a></td>
+      <td><a href="#" data-open="${esc(h.record_id)}" title="${esc(h.title || '')}">${esc(h.title || '(untitled)')}</a></td>
       <td>${h.source_url ? `<a href="${esc(h.source_url)}" target="_blank" rel="noopener">source</a>` : '—'}</td>
     </tr>`).join("") || '<tr><td colspan="7" class="dim">No flags yet. Add a watch, then hit “Re-scan now”.</td></tr>';
   document.querySelectorAll("#watch-table button[data-wact]").forEach((b) => b.addEventListener("click", async () => {

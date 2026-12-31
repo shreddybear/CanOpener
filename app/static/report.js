@@ -31,6 +31,50 @@
     if (v == null) return "—";
     return "$" + (+v).toLocaleString("en-CA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
+  // humanize a raw field key by rule, not a list: separators to spaces,
+  // sentence case ("reporting_period" -> "Reporting period")
+  function humanizeKey(k) {
+    const s = String(k).replace(/[_-]+/g, " ").trim();
+    if (!s) return "";
+    return s.split(/\s+/).map((w, i) =>
+      i === 0 ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase()
+    ).join(" ");
+  }
+  // a number (or numeric string) in a field that is not a plain counter
+  // reads as currency; counters (pages, votes, *_number, …) pass through
+  const NONMONEY_KEY = /^(pages?|months?|votes?|naics|rate$|units$|\w+numbers?|\w*count$|\w*index$|\w*year$|fy$|parliament$|session$|sittings?$|\w*readings?|\w*codes?|\w*ids?)$/i;
+  function moneyShow(key, v) {
+    if (typeof v === "boolean" || v == null || v === "") return null;
+    const s = String(v).replace(/[$,\s%]/g, "");
+    if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+    if (NONMONEY_KEY.test(String(key).replace(/[\s_-]+/g, ""))) return null;
+    return money(Number(s));
+  }
+  // fold flags read as plain sentences, only when set
+  const FLAG_SENTENCE = {
+    department_figures_disagree: "The department's figures for this contract disagree; see Amendments",
+    possible_keying_error: "A possible keying error — one reported value for this contract is more than 100 times the median of the others",
+  };
+  // one [label, value] pair per extra field; null = the field never shows
+  function extraItem(k, v) {
+    if (k === "amendment_history" || k === "content") return null;
+    if (typeof v === "boolean") {
+      if (!v) return null;
+      if (FLAG_SENTENCE[k]) return [null, FLAG_SENTENCE[k]];
+      return [humanizeKey(k), "yes"];
+    }
+    if (k === "amendment_chain_rows") {
+      const n = Number(v);
+      if (!(n > 1)) return null;
+      return [null, "Reported as " + n + " rows in the official file, folded into this one record"];
+    }
+    if (v == null || v === "" || (Array.isArray(v) && !v.length)) return null;
+    let val;
+    if (Array.isArray(v)) val = v.join(", ");
+    else if (v && typeof v === "object") val = Object.entries(v).map(([a, b]) => a + ": " + b).join("; ");
+    else { const m = moneyShow(k, v); val = m != null ? m : v; }
+    return [humanizeKey(k), val];
+  }
   function dateLine(d) {
     if (!d) return "—";
     const p = String(d).split("-");
@@ -95,13 +139,18 @@
     return (rec.mentions || []).filter((m) => (!role || m.role === role) && (!type || m.entity_type === type)).map((m) => m.entity_raw);
   }
   function first(rec, role, type) { return mentions(rec, role, type)[0] || ""; }
-  function fetchLabel(f) {
+  function fetchLabel(rec) {
+    if (rec.install_method === "prebuilt") {
+      const d = rec.capture_date ? String(rec.capture_date).slice(0, 10) : "an unknown date";
+      return "built from the official file on " + d +
+        "; installed from release " + (rec.data_tag || "the bundled data release");
+    }
     return {
       bulk_live: "fetched live from the official host",
       bulk_archived: "archived copy of the official file",
-      on_demand: "live government portal fetch",
+      on_demand: "fetched live from the official host",
       user_supplied: "file provided by the user",
-    }[f] || f || "—";
+    }[rec.fetch_method] || rec.fetch_method || "—";
   }
   function provRows(rec) {
     const rows = [];
@@ -109,8 +158,8 @@
     if (rec.mirror_url) rows.push(["MIRROR", rec.mirror_url]);
     if (rec.snapshot_at) rows.push(["SNAPSHOT", String(rec.snapshot_at).slice(0, 16).replace("T", " ")]);
     if (rec.capture_date) rows.push(["CAPTURED", String(rec.capture_date).slice(0, 16).replace("T", " ")]);
-    rows.push(["FETCH", fetchLabel(rec.fetch_method)]);
-    rows.push(["LOCAL ID", String(rec.record_id || "").slice(0, 26) + "…"]);
+    rows.push(["FETCH", fetchLabel(rec)]);
+    rows.push(["LOCAL ID", String(rec.record_id || "")]);
     return rows;
   }
 
@@ -235,7 +284,7 @@
         { label: "CONTRACT", tags: ["money"], items: [
           ["START", e.contract_start ? pubDate(e.contract_start) : "—"],
           ["END", e.contract_end ? dateLine(e.contract_end) : "—"],
-          ["TOTAL VALUE (AS FILED)", e.total_contract_value || "—"],
+          ["TOTAL VALUE (AS FILED)", moneyShow("total_contract_value", e.total_contract_value) || e.total_contract_value || "—"],
         ] },
         { label: "PROCUREMENT", tags: ["evidence"], items: [
           ["CATEGORY", e.procurement_category || "—"],
@@ -258,8 +307,8 @@
     // when a narrative is attached, its PUBLISHED DETAILS section carries the
     // raw fields — the generic dump would duplicate them
     const items = r.narrative ? [] : Object.entries(e)
-      .filter(([k, v]) => k !== "content" && v != null && v !== "")
-      .map(([k, v]) => [k.replace(/_/g, " ").toUpperCase(), Array.isArray(v) ? v.join(", ") : v]);
+      .map(([k, v]) => extraItem(k, v))
+      .filter((it) => it != null);
     const ents = (r.mentions || []).map((m) => `${m.entity_raw}  [${m.role || m.entity_type}]`);
     const L = {
       type: e.doc_type ? `${r.source_id} ${e.doc_type}`.toUpperCase() : r.source_id.toUpperCase(),
@@ -289,11 +338,14 @@
     const L = (f || layoutGeneric)(r);
     if (r.narrative) {
       const n = r.narrative;
-      L.narrative = { ...n, facts: (n.facts || []).map((f) => [FACT_LABEL[f[0]] || f[0], f[1]]) };
+      L.narrative = { ...n, facts: (n.facts || []).map((f) => [FACT_LABEL[f[0]] || humanizeKey(f[0]), f[1]]) };
       if (n.details && n.details.length) {
         L.sections.push({
           label: "PUBLISHED DETAILS", tags: ["evidence"],
-          items: n.details.map((d) => ({ k: DETAIL_LABEL[d[0]] || d[0], v: d[1] })),
+          items: n.details.map((d) => {
+            const m = moneyShow(d[0], d[1]);
+            return { k: DETAIL_LABEL[d[0]] || humanizeKey(d[0]), v: m != null ? m : d[1] };
+          }),
         });
       }
       // the narrative block owns the verbatim paragraphs — drop raw copies
@@ -345,14 +397,6 @@
     return lines;
   }
 
-  function trunc(ctx, text, maxW) {
-    const t = String(text == null ? "" : text);
-    if (ctx.measureText(t).width <= maxW) return t;
-    let last = t;
-    while (ctx.measureText(last + "…").width > maxW && last.length) last = last.slice(0, -1);
-    return last + "…";
-  }
-
   function drawSpaced(ctx, text, x, y, sp) {
     for (const ch of text) { ctx.fillText(ch, x, y); x += ctx.measureText(ch).width + sp; }
   }
@@ -388,29 +432,58 @@
 
   /* ---------- heights (must mirror the draw exactly) ---------- */
 
+  // the date stamp's reference line wraps instead of cutting, so the stamp
+  // grows with it
+  function stampRefLines(L) {
+    if (!L.ref) return 0;
+    const ctx = measure();
+    ctx.font = `600 8.5px ${MONO}`;
+    return wrap(ctx, "REF " + L.ref, 88, Infinity).length;
+  }
+
+  function stampH(L) {
+    const rl = stampRefLines(L);
+    return rl ? 80 + (rl - 1) * 11 : 64;
+  }
+
   function headerH(L) {
     const ctx = measure();
     ctx.font = `700 26px ${FONT}`;
-    const tl = wrap(ctx, L.title, W - M * 2 - 190, 3).length;
-    return 62 + tl * 35 + (L.subtitle ? 26 : 0) + 24;
+    const tl = wrap(ctx, L.title, W - M * 2 - 190, Infinity).length;
+    ctx.font = `400 13px ${FONT}`;
+    const sl = L.subtitle ? wrap(ctx, L.subtitle, W - M * 2 - 190, Infinity).length : 0;
+    const titleBottom = 90 + (tl - 1) * 35 + 13 + (sl ? 14 + (sl - 1) * 16 + 13 : 0);
+    return Math.max(titleBottom, 2 + stampH(L)) + 24;
   }
 
   const STRIP_H = 64;
 
-  function itemH(ctx, it, vW, maxLines) {
-    const vlines = wrap(ctx, it.v, vW, maxLines).length;
-    return 16 + vlines * 18 + 10;
+  const LABEL_COL = 154; // label column inside a labelled item (x+12 .. x+166)
+
+  // the wrapped lines of an item's label and value — no line caps anywhere,
+  // the row is as tall as its content
+  function itemLines(ctx, it, colW) {
+    if (it.k) {
+      ctx.font = `600 10.5px ${FONT}`;
+      const ll = wrap(ctx, String(it.k), LABEL_COL - 12, Infinity);
+      ctx.font = `500 13px ${FONT}`;
+      const vl = wrap(ctx, it.v, colW - 178, Infinity);
+      return { ll, vl, lines: Math.max(ll.length, vl.length) };
+    }
+    ctx.font = `500 13px ${FONT}`;
+    const vl = wrap(ctx, it.v, colW - 24, Infinity);
+    return { ll: [], vl, lines: vl.length };
+  }
+
+  function itemH(ctx, it, colW) {
+    return itemLines(ctx, it, colW).lines * 18 + 15;
   }
 
   function sectionH(sec, mode, colW) {
     const ctx = measure();
-    const ev = sec.tags.includes("evidence");
-    const maxL = ev ? 6 : 3;
-    ctx.font = `500 13px ${FONT}`;
     let h = 30; // tick + label block
     for (const it of sec.items) {
-      const vW = it.k ? colW - 178 : colW - 24;
-      h += itemH(ctx, it, vW, maxL);
+      h += itemH(ctx, it, colW);
     }
     return h + 8;
   }
@@ -429,11 +502,9 @@
     if (!L.fulltext) return 0;
     const ctx = measure();
     ctx.font = `400 11.5px ${FONT}`;
-    const n = Math.min(26, wrap(ctx, L.fulltext.text, W - M * 2 - 24, 100000).length);
+    const n = wrap(ctx, L.fulltext.text, W - M * 2 - 24, Infinity).length;
     return 34 + n * 17 + 12;
   }
-
-  const NARR_LINES = 14; // per-section line budget on the canvas
 
   // one pass, cached on the layout — heights and drawing must mirror exactly
   function narrBlocks(L) {
@@ -442,27 +513,22 @@
     if (!n) return null;
     const ctx = measure();
     const w0 = W - M * 2 - 26;
-    const b = { lead: [], factRows: [], secs: [], trunc: false };
+    const b = { lead: [], factRows: [], secs: [] };
     ctx.font = `500 14px ${FONT}`;
-    b.lead = wrap(ctx, n.lead || "", w0, 5);
+    b.lead = wrap(ctx, n.lead || "", w0, Infinity);
     ctx.font = `600 10.5px ${FONT}`;
     let row = [], used = 0;
-    for (const [k, v] of (n.facts || []).slice(0, 6)) {
+    for (const [k, v] of n.facts || []) {
       const tw = ctx.measureText(String(k) + " ").width + ctx.measureText(String(v)).width + 28;
       if (used + tw > w0 && row.length) { b.factRows.push(row); row = []; used = 0; }
       row.push([k, v]); used += tw;
     }
     if (row.length) b.factRows.push(row);
     ctx.font = `400 11.5px ${FONT}`;
-    for (const [heading, text] of (n.sections || [])) {
+    for (const [heading, text] of n.sections || []) {
       const paras = String(text).split(/\n{2,}/).map((p) => p.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean);
       const lines = [];
-      for (const p of paras) {
-        const pl = wrap(ctx, p, w0, 999);
-        if (lines.length + pl.length > NARR_LINES) { b.trunc = true; break; }
-        lines.push(...pl);
-      }
-      if (lines.length > NARR_LINES) { b.trunc = true; lines.length = NARR_LINES; }
+      for (const p of paras) lines.push(...wrap(ctx, p, w0, Infinity));
       if (lines.length) b.secs.push({ heading, lines });
     }
     L.narrCache = b;
@@ -476,14 +542,21 @@
     h += b.lead.length * 19 + 8;
     h += b.factRows.length * 24;
     for (const s of b.secs) h += 18 + s.lines.length * 17;
-    if (b.trunc) h += 22;
     return h + 8;
+  }
+
+  function provRowLines(ctx, rows, w) {
+    return rows.map((r) => wrap(ctx, r[1], w - 120 - 150, Infinity).length);
   }
 
   function provH(L, mode) {
     const rows = provRows(L.rec);
+    const ctx = measure();
     const lineH = mode === "evidence" ? 20 : 19;
-    return 48 + rows.length * lineH + 16;
+    ctx.font = `${mode === "evidence" ? 12.5 : 11.5}px ${MONO}`;
+    let h = 48;
+    for (const n of provRowLines(ctx, rows, W - M * 2)) h += n * lineH;
+    return h + 16;
   }
 
   function totalH(L, mode) {
@@ -508,16 +581,16 @@
     ctx.font = `700 11px ${FONT}`;
     drawSpaced(ctx, "GOVERNMENT OF CANADA RECORD", M, y0 + 14, 2.2);
     ctx.fillRect(M, y0 + 22, 150, 2);
-    // date stamp (right)
-    const sx = M + w0 - 104, sy = y0 + 2;
+    // date stamp (right) — grows when the reference wraps
+    const sx = M + w0 - 104, sy = y0 + 2, sh = stampH(L);
     const sp = stampParts(L.rec.record_date);
     ctx.fillStyle = PAPER2;
-    rrect(ctx, sx, sy, 104, 84, 6);
+    rrect(ctx, sx, sy, 104, sh, 6);
     ctx.fill();
     ctx.strokeStyle = "rgba(200,52,31,.55)";
     ctx.lineWidth = 1.5;
     ctx.setLineDash([5, 4]);
-    rrect(ctx, sx, sy, 104, 84, 6);
+    rrect(ctx, sx, sy, 104, sh, 6);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = INK;
@@ -530,21 +603,22 @@
     if (L.ref) {
       ctx.fillStyle = INK2;
       ctx.font = `600 8.5px ${MONO}`;
-      ctx.fillText(trunc(ctx, "REF " + L.ref, 94), sx + 52, sy + 74);
+      wrap(ctx, "REF " + L.ref, 88, Infinity).forEach((t, i) => ctx.fillText(t, sx + 52, sy + 72 + i * 11));
     }
     ctx.textAlign = "left";
     // type
     ctx.fillStyle = INK;
     ctx.font = `800 19px ${FONT}`;
     drawSpaced(ctx, L.type, M, y0 + 56, 1.6);
-    // title
+    // title — the full text, wrapping as many lines as it needs
     ctx.font = `700 26px ${FONT}`;
-    const tl = wrap(ctx, L.title, w0 - 190, 3);
+    const tl = wrap(ctx, L.title, w0 - 190, Infinity);
     tl.forEach((t, i) => ctx.fillText(t, M, y0 + 90 + i * 35));
     if (L.subtitle) {
       ctx.fillStyle = INK2;
       ctx.font = `400 13px ${FONT}`;
-      ctx.fillText(trunc(ctx, L.subtitle, w0 - 190), M, y0 + 90 + tl.length * 35 + 14);
+      wrap(ctx, L.subtitle, w0 - 190, Infinity).forEach((t, i) =>
+        ctx.fillText(t, M, y0 + 90 + tl.length * 35 + 14 + i * 16));
     }
     // bottom hairline + red tick
     const hy = y0 + headerH(L);
@@ -577,13 +651,11 @@
       drawSpaced(ctx, s[0], x + 16, y + 25, 0.8);
       ctx.fillStyle = money ? RED : INK;
       ctx.font = `700 ${(mode === "money" && money ? 20 : money ? 16.5 : 15.5)}px ${FONT}`;
-      ctx.fillText(trunc(ctx, String(s[1]), bw - 32), x + 16, y + 50);
+      ctx.fillText(String(s[1]), x + 16, y + 50);
     });
   }
 
   function drawSection(ctx, sec, x, top, colW, mode) {
-    const ev = sec.tags.includes("evidence");
-    const maxL = ev ? 6 : 3;
     const focus = isFocus(sec, mode);
     const y = top + 12; // label baseline
     ctx.font = `700 12px ${FONT}`;
@@ -598,22 +670,21 @@
     ctx.fillStyle = INK;
     ctx.font = `700 12px ${FONT}`;
     drawSpaced(ctx, sec.label, x + 11, y, 1);
-    let ty = y + 18;
+    let ty = y + 6; // item tops: baselines at ty + 12
     for (const it of sec.items) {
-      const vW = it.k ? colW - 178 : colW - 24;
-      ctx.font = `500 13px ${FONT}`;
-      const vlines = wrap(ctx, it.v, vW, maxL);
-      if (it.k) {
+      const { ll, vl, lines } = itemLines(ctx, it, colW);
+      if (ll.length) {
         ctx.fillStyle = DIMT;
         ctx.font = `600 10.5px ${FONT}`;
-        drawSpaced(ctx, String(it.k).toUpperCase(), x + 12, ty, 0.5);
+        ll.forEach((t, i) => drawSpaced(ctx, t, x + 12, ty + 12 + i * 18, 0.5));
       }
       ctx.fillStyle = INK;
       ctx.font = `500 13px ${FONT}`;
-      vlines.forEach((t, i) => ctx.fillText(t, it.k ? x + 166 : x + 12, ty + i * 18));
-      ty += 16 + vlines.length * 18 + 10;
+      vl.forEach((t, i) => ctx.fillText(t, it.k ? x + 166 : x + 12, ty + 12 + i * 18));
+      const sep = ty + 12 + (lines - 1) * 18 + 9;
       ctx.fillStyle = LINE;
-      ctx.fillRect(x + 12, ty - 10, colW - 24, 1);
+      ctx.fillRect(x + 12, sep, colW - 24, 1);
+      ty = sep + 12;
     }
     return top + sectionH(sec, mode, colW);
   }
@@ -644,12 +715,9 @@
     ctx.font = `700 12px ${FONT}`;
     drawSpaced(ctx, L.fulltext.label, M + 11, top + 12, 1);
     ctx.font = `400 11.5px ${FONT}`;
-    const lines = wrap(ctx, L.fulltext.text, w0 - 24, 26);
-    lines.forEach((t, i) => {
-      const last = i === lines.length - 1 && lines.length === 26;
-      ctx.fillStyle = last ? DIMT : INK2;
-      ctx.fillText(last ? t + " … (full text in the local record)" : t, M + 12, top + 34 + i * 17);
-    });
+    ctx.fillStyle = INK2;
+    wrap(ctx, L.fulltext.text, w0 - 24, Infinity).forEach((t, i) =>
+      ctx.fillText(t, M + 12, top + 34 + i * 17));
     return top + fulltextH(L);
   }
 
@@ -691,12 +759,6 @@
       ctx.font = `400 11.5px ${FONT}`;
       s.lines.forEach((t) => { ctx.fillText(t, M + 12, y); y += 17; });
     }
-    if (b.trunc) {
-      ctx.fillStyle = DIMT;
-      ctx.font = `400 10.5px ${FONT}`;
-      ctx.fillText("… continues — the full text is in Copy as text and in the local record", M + 12, y + 12);
-      y += 22;
-    }
     return top + narrH(L);
   }
 
@@ -716,16 +778,17 @@
     ctx.setLineDash([]);
     ctx.fillStyle = RED;
     ctx.font = `700 10px ${FONT}`;
-    drawSpaced(ctx, "OFFICIAL PROVENANCE — LOCAL VERIFICATION", x + 16, top + 26, 1.2);
+    drawSpaced(ctx, "OFFICIAL PROVENANCE — LOCAL COPY", x + 16, top + 26, 1.2);
     ctx.font = `${mode === "evidence" ? 12.5 : 11.5}px ${MONO}`;
-    rows.forEach((r, i) => {
-      const ry = top + 48 + i * lineH;
+    let ry = top + 48;
+    for (const r of rows) {
       ctx.fillStyle = DIMT;
       ctx.fillText(r[0], x + 16, ry);
       ctx.fillStyle = INK2;
-      const val = r[0] === "LOCAL ID" ? r[1] : trunc(ctx, r[1], w - 120 - 150);
-      ctx.fillText(val, x + 96, ry);
-    });
+      const valLines = wrap(ctx, r[1], w - 120 - 150, Infinity);
+      valLines.forEach((t, i) => ctx.fillText(t, x + 96, ry + i * lineH));
+      ry += valLines.length * lineH;
+    }
     // LOCAL COPY stamp mark
     const sw = 122, sh = 32;
     const mx = x + w - 16 - sw, my = top + (h - sh) / 2;
@@ -903,7 +966,7 @@
       lines.push(L.fulltext.text); // the whole text — no truncation
     }
     lines.push("");
-    lines.push("OFFICIAL PROVENANCE — LOCAL VERIFICATION");
+    lines.push("OFFICIAL PROVENANCE — LOCAL COPY");
     provRows(r).forEach((p) => lines.push(`${p[0]}: ${p[1]}`));
     lines.push("CanOpener — local, yours, searchable");
     return lines.join("\n");

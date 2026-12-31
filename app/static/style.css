@@ -157,8 +157,9 @@ table.grid tr.clickable { cursor: pointer; }
 #drawer.hidden { display: none; }
 #drawer .close { float: right; background: none; border: none; color: var(--dim); font-size: 18px; }
 .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; font-size: 13px; margin: 10px 0; }
-.kv .k { color: var(--dim); }
+.kv .k { color: var(--dim); overflow-wrap: anywhere; }
 .kv .v { word-break: break-word; }
+.kv .kv-wide { grid-column: 1 / -1; }
 .kv .v.mono { font-family: var(--mono); font-size: 12px; }
 #modal {
   position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 40;
