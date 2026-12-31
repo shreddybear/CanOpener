@@ -403,7 +403,7 @@ class _ReportBridge:
     """Native save helpers for the record report (desktop window only)."""
 
     def __init__(self) -> None:
-        self.window = None
+        self._window = None
 
     def _basename(self, name: str) -> str:
         name = str(name or "").strip()
@@ -414,7 +414,7 @@ class _ReportBridge:
             import webview
         except Exception:
             return "error"
-        fn = getattr(self.window, "create_file_dialog", None)
+        fn = getattr(self._window, "create_file_dialog", None)
         if not callable(fn):
             return "error"
         try:
@@ -517,7 +517,7 @@ class _ReportBridge:
         import sys
 
         name = self._basename(name)
-        if self.window is not None:
+        if self._window is not None:
             result = self._pywebview_save(name)
             if result is None:
                 return None
@@ -610,7 +610,7 @@ def run_window(db_path: str, port: int) -> None:
         height=950,
         js_api=report_bridge,
     )
-    report_bridge.window = window
+    report_bridge._window = window
     # the web UI's Stop button stops the server; the window itself has to be
     # destroyed from the Python side — JS window.close() cannot close a
     # WebView2 main window, so without this the app would sit with a dead
