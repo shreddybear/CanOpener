@@ -357,7 +357,7 @@ function showSrcDetail(id) {
       <div><b>${esc(s.display_name)}</b> &nbsp; <span class="badge">class ${esc(s.source_class)}</span></div>
       <div class="kv" style="margin-top:12px">
         <span class="k">Records local</span><span class="v mono">${(s.live_count ?? 0).toLocaleString()}</span>
-        <span class="k">Coverage</span><span class="v mono">${fmtDate(s.min_date)} → ${fmtDate(s.max_date)}</span>
+        <span class="k">Coverage</span><span class="v mono">${fmtDate(s.min_date)} → ${fmtDate(s.max_date)}${(s.out_of_range || 0) > 0 ? ` <span class="dim">(+${s.out_of_range.toLocaleString()} outside, as published)</span>` : ""}</span>
         <span class="k">Last ingest</span><span class="v mono">${fmtDate(s.last_ingest_at)}</span>
         <span class="k">License</span><span class="v">${esc(s.license || "—")}</span>
         <span class="k">Provenance</span><span class="v">${esc(s.fetch_note || "—")}</span>

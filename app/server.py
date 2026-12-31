@@ -523,8 +523,9 @@ def create_app(db_path: str) -> Flask:
                    ANY_VALUE(s.status) AS status,
                    COUNT(r.record_id) AS live_count,
                    COUNT(r.record_id) FILTER (WHERE r.fetch_method = 'on_demand') AS live_cached,
-                   MIN(r.record_date) AS min_date,
-                   MAX(r.record_date) AS max_date
+                   MIN(r.record_date) FILTER (WHERE r.record_date BETWEEN DATE '1950-01-01' AND CURRENT_DATE) AS min_date,
+                   MAX(r.record_date) FILTER (WHERE r.record_date BETWEEN DATE '1950-01-01' AND CURRENT_DATE) AS max_date,
+                   COUNT(r.record_id) FILTER (WHERE r.record_date IS NOT NULL AND (r.record_date < DATE '1950-01-01' OR r.record_date > CURRENT_DATE)) AS out_of_range
             FROM sources s
             LEFT JOIN records r ON r.source_id = s.source_id
             GROUP BY s.source_id
