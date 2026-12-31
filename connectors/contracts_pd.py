@@ -229,15 +229,15 @@ class ContractsPDConnector(ConnectorBase):
                 now(),
                 ?,
                 sha256("reference_number" || '|' || COALESCE("vendor_name", '') || '|' || COALESCE("contract_value", '')),
-                'Contract ' || "reference_number" || ': ' || COALESCE(NULLIF(TRIM("vendor_name"), ''), '(vendor n/a)')
-                    || ' — ' || COALESCE(NULLIF(TRIM("buyer_name"), ''), 'unknown department')
-                    || ': ' || LEFT(COALESCE(NULLIF(TRIM("description_en"), ''), 'no description'), 90),
+                LEFT(COALESCE(NULLIF(TRIM("comments_en"), ''), NULLIF(TRIM("description_en"), ''), NULLIF(TRIM("economic_object_code"), ''), 'no description'), 90)
+                    || ' — ' || COALESCE(NULLIF(TRIM("vendor_name"), ''), '(vendor n/a)'),
                 "fold_amount"::NUMERIC,
                 'CAD',
                 FALSE,
                 to_json({
                     'procurement_id': NULLIF(TRIM("procurement_id"), ''),
                     'description': NULLIF(TRIM("description_en"), ''),
+                    'comments': NULLIF(TRIM("comments_en"), ''),
                     'buyer': NULLIF(TRIM("buyer_name"), ''),
                     'contract_period_start': NULLIF(TRIM("contract_period_start"), ''),
                     'delivery_date': NULLIF(TRIM("delivery_date"), ''),
