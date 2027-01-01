@@ -1388,6 +1388,10 @@ def create_app(db_path: str) -> Flask:
                     intra = 0.9
                 elif ph == "fetching":
                     intra = 0.5
+                elif ph == "finalizing":
+                    # every piece is in; the carry-over / check / switch is
+                    # the last stretch
+                    intra = 0.97
                 else:
                     intra = 0.0
                 frac = min(1.0, (_DATA["index"] + intra) / t)
@@ -1631,6 +1635,380 @@ def create_app(db_path: str) -> Flask:
             return url, meta
         return pieces_mod.piece_url(sid), None
 
+    # ---- wipe & replace: a reinstall builds a new database file ----
+    #
+    # Reinstalling over an existing install by deleting and re-inserting in
+    # place is the slow path: every source's rows are deleted (deletion
+    # vectors) and re-inserted next to the old ones, the file bloats, and the
+    # final single-threaded index rebuild + whole-file checkpoint runs for a
+    # long time (on Windows: one core, ~5k rows/s, then 75+ minutes of
+    # low-CPU disk activity). Instead, a reinstall builds a brand-new file
+    # beside the current one with the same bulk path a fresh install uses,
+    # carries the user's own things over, checks every piece, and only then
+    # swaps the files. Until the swap the old data stays usable; if anything
+    # fails, the old file is kept and the new one removed.
+    #
+    # The user's own things are the tables every user action writes to (the
+    # write endpoints in this module + core/watch.py, core/retention.py,
+    # core/db.py): saved searches, groups and their members, the watchlist
+    # and its hits, keep-forever flags, purge marks, entity merges, and
+    # retention policies — plus the per-database migration markers. Records
+    # and entity mentions of sources NOT in the prebuilt set (official
+    # installs and the live-search cache, fetch_method='on_demand') carry
+    # over too; the prebuilt sources' rows come from the pieces themselves.
+    # entity_norms is derived, so it is rebuilt from the new file's mentions
+    # instead of carried over.
+
+    _REPLACE_CARRY = (
+        "saved_searches", "groups", "group_members", "watchlist", "watch_hits",
+        "record_keeps", "purge_marks", "merge_events", "policies",
+        "schema_migrations",
+    )
+    _ONE_SHOT_MIGRATIONS = (
+        "briefing_rekey", "grants_amendments_fold", "contracts_amendments_fold",
+        "ati_dedup", "committee_evidence_stub_fold", "elections_leadership_fold",
+    )
+
+    def _replace_finalize(message: str, error: str | None = None) -> None:
+        # the run's terminal state, from the replace path (the old path sets
+        # its own in _data_job)
+        with _DATA_LOCK:
+            n_done, n_failed, n_recs = (
+                len(_DATA["done"]), len(_DATA["failed"]), _DATA["records"]
+            )
+        if error is None:
+            _data_install_log(f"finished — {n_done} installed, {n_failed} failed, {n_recs:,} records (wipe & replace)")
+            _data_set(state="done", phase=None, message=message, finished_at=time.time())
+        else:
+            _data_install_log(f"finished (failed) — {n_done} installed, {n_failed} failed, {n_recs:,} records (wipe & replace): {error}")
+            _data_set(state="error", phase=None, error=error, message=f"Reinstall stopped — {error}", finished_at=time.time())
+
+    def _replace_db_pipeline(sids: list[str], pieces_cache: pathlib.Path,
+                             update: dict | None) -> None:
+        import shutil as _shutil
+
+        main_path = pathlib.Path(db_path)
+        new_path = main_path.with_name(main_path.name + ".new")
+        old_bak = main_path.with_name(main_path.name + ".old")
+
+        def _meta_of(sid: str) -> dict:
+            if update and sid in update["manifest"]:
+                return update["manifest"][sid]
+            return pieces_mod.PIECES.get(sid) or {}
+
+        def _abort(message: str) -> None:
+            # anything failed: keep the current database, remove the new one
+            # (and its WAL)
+            try:
+                new_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                new_path.with_name(new_path.name + ".wal").unlink(missing_ok=True)
+            except OSError:
+                pass
+            _replace_finalize("", error=message)
+
+        def _progress(message: str) -> None:
+            # each finalizing step says what it is doing, so the line never
+            # goes quiet between the last piece and the switch (the pipeline
+            # already set the index to the last piece)
+            _data_set(phase="finalizing", message=message,
+                      last_progress_at=time.time(), last_progress_source=None)
+            _data_install_log(f"reinstall: {message}")
+
+        # free disk: the old file stays usable until the switch, the new one
+        # grows to about the same size, plus the largest piece compressed and
+        # unpacked and margin — everything on this one filesystem
+        try:
+            old_size = main_path.stat().st_size
+            free = _shutil.disk_usage(main_path.parent).free
+        except OSError as e:
+            _abort(f"could not check free disk space ({e})")
+            return
+        max_piece = max(int(_meta_of(s).get("size") or 0) for s in sids)
+        need = old_size * 2 + max_piece * 3 + 2 * (1 << 30)
+        if free < need:
+            _abort(
+                f"not enough free space to build the new database ({free / 2**30:.1f} GB free, "
+                f"about {need / 2**30:.0f} GB needed): the current database "
+                f"({old_size / 2**30:.1f} GB) stays usable until the switch, the new one is "
+                "about the same size, plus the largest piece and margin. Free up space and try again."
+            )
+            return
+
+        # a crashed earlier run may have left half-built files behind; this
+        # run's naming is ours by convention, so they are safe to clear
+        new_path.unlink(missing_ok=True)
+        old_bak.unlink(missing_ok=True)
+
+        _data_set(phase="starting",
+                  message=f"Building a fresh database beside the current one ({len(sids)} pieces) — your data stays usable until the switch…",
+                  last_progress_at=time.time(), last_progress_source=None)
+        _data_install_log("reinstall: wiping and replacing — a new database is built beside the current one; the switch happens only when every piece is in and checked")
+        con = None
+        released_anchor = False
+        swapped = False
+        try:
+            con = dbmod.open_db(str(new_path))
+            # create_app adds this column at startup; the new file is opened
+            # directly, so it needs it before ingest_piece records shas
+            try:
+                con.execute("ALTER TABLE sources ADD COLUMN piece_sha256 VARCHAR")
+            except Exception:
+                pass
+            con.execute("DROP INDEX IF EXISTS idx_em_norm")
+            con.execute("DROP INDEX IF EXISTS idx_em_record")
+            _data_install_log("reinstall: entity_mentions indexes dropped for the run")
+            _prebuilt_pipeline(sids, pieces_cache, con, update)
+            with _DATA_LOCK:
+                bad = [f["id"] for f in _DATA["failed"]]
+            if bad:
+                raise RuntimeError(f"{', '.join(bad)} did not install cleanly")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_em_norm ON entity_mentions(entity_norm)")
+            con.execute("CREATE INDEX IF NOT EXISTS idx_em_record ON entity_mentions(record_id)")
+            _data_install_log("reinstall: entity_mentions indexes rebuilt")
+            # verified now, while every row in the file is a piece row: the
+            # carry below adds the user's rows on top of them
+            problems: list[str] = []
+            recs = dict(con.execute("SELECT source_id, COUNT(*) FROM records GROUP BY source_id").fetchall())
+            men = dict(con.execute(
+                "SELECT r.source_id, COUNT(*) FROM entity_mentions em "
+                "JOIN records r ON r.record_id = em.record_id GROUP BY r.source_id"
+            ).fetchall())
+            for sid in sids:
+                m = _meta_of(sid)
+                if recs.get(sid, 0) != m["records"]:
+                    problems.append(f"{sid}: {recs.get(sid, 0):,} records, expected {m['records']:,}")
+                if men.get(sid, 0) != m["mentions"]:
+                    problems.append(f"{sid}: {men.get(sid, 0):,} mentions, expected {m['mentions']:,}")
+            if problems:
+                raise RuntimeError("new database does not match the pieces: " + "; ".join(problems[:4]))
+            _data_install_log("reinstall: every piece matches the manifest (records + mentions per source)")
+            # the carry-over reads the current database while the new file is
+            # attached to it, so the new file's own connection must be closed
+            # first (an attached file cannot be opened twice in one process)
+            con.close()
+            con = None
+            _progress("Carrying over saved searches, groups, watch lists, flags and non-prebuilt data…")
+            con_old = dbmod.open_db(db_path)
+            old_counts: dict[str, int | None] = {}
+            try:
+                for t in _REPLACE_CARRY:
+                    try:
+                        old_counts[t] = con_old.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                    except duckdb.Error:
+                        old_counts[t] = None  # the old database predates this table
+                con_old.execute("ATTACH ? AS newdb", [str(new_path)])
+                # schema_migrations is created on demand by the one-time
+                # migrations; make sure the new file has it before the carry
+                con_old.execute(
+                    "CREATE TABLE IF NOT EXISTS newdb.schema_migrations "
+                    "(name VARCHAR PRIMARY KEY, applied_at TIMESTAMP WITH TIME ZONE DEFAULT now())"
+                )
+                # the new file auto-created its own default global policy
+                # (p-global-keep-all); the current database's global policy is
+                # the user's actual retention setting and must be the only one.
+                # Drop the default so the carry below inserts the old one cleanly
+                # (if the old one is the same default it is simply re-inserted).
+                con_old.execute("DELETE FROM newdb.policies WHERE scope = 'global'")
+                ph = ",".join("?" * len(sids))
+                # how many rows the carry will move, and how many of those
+                # duplicate a piece row (same record fetched live and shipped
+                # in the piece) — counted now, while newdb holds piece rows only
+                old_carry = con_old.execute(
+                    f"SELECT COUNT(*) FROM records WHERE fetch_method = 'on_demand' OR source_id NOT IN ({ph})",
+                    list(sids),
+                ).fetchone()[0]
+                old_collided = con_old.execute(
+                    f"SELECT COUNT(*) FROM records r "
+                    f"WHERE (fetch_method = 'on_demand' OR source_id NOT IN ({ph})) "
+                    f"AND record_id IN (SELECT record_id FROM newdb.records)",
+                    list(sids),
+                ).fetchone()[0]
+                for t in _REPLACE_CARRY:
+                    if old_counts[t] is None:
+                        continue
+                    # explicit column list: the two files may carry the same
+                    # table with columns added at different times
+                    new_cols = [r[0] for r in con_old.execute(f'DESCRIBE newdb."{t}"').fetchall()]
+                    old_cols = {r[0] for r in con_old.execute(f'DESCRIBE "{t}"').fetchall()}
+                    cols = [c for c in new_cols if c in old_cols]
+                    lst = ", ".join(f'"{c}"' for c in cols)
+                    # where the target table has a primary key or unique
+                    # constraint (policies: the new file carries its own
+                    # default row), the old database's row wins; group_members
+                    # has no constraint — its target is empty either way
+                    crows = con_old.execute(
+                        "SELECT constraint_column_names FROM duckdb_constraints() "
+                        "WHERE database_name = 'newdb' AND table_name = ? "
+                        "AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')",
+                        [t]).fetchall()
+                    if crows:
+                        pk_cols = set(crows[0][0])
+                        setlist = ", ".join(f"{c} = EXCLUDED.{c}" for c in cols if c not in pk_cols)
+                        conflict = f" ON CONFLICT DO UPDATE SET {setlist}" if setlist else " ON CONFLICT DO NOTHING"
+                    else:
+                        conflict = ""
+                    con_old.execute(
+                        f'INSERT INTO newdb."{t}" ({lst}) SELECT {lst} FROM "{t}"{conflict}'
+                    )
+                # everything that is not from a data piece keeps its rows:
+                # official installs and the live-search cache (fetch_method
+                # 'on_demand') from any source, plus every row of a source
+                # this run does not reinstall
+                con_old.execute(
+                    f"INSERT INTO newdb.records "
+                    f"SELECT * FROM records WHERE fetch_method = 'on_demand' OR source_id NOT IN ({ph}) "
+                    f"ON CONFLICT (record_id) DO NOTHING",
+                    list(sids),
+                )
+                con_old.execute(
+                    f"CREATE TEMP TABLE _carry AS SELECT record_id FROM records "
+                    f"WHERE fetch_method = 'on_demand' OR source_id NOT IN ({ph})",
+                    list(sids),
+                )
+                try:
+                    # rows that duplicate a piece row (same record fetched
+                    # live and shipped in the piece) already have their
+                    # mentions — skip them, the piece's row wins
+                    con_old.execute(
+                        "INSERT INTO newdb.entity_mentions "
+                        "(record_id, entity_norm, entity_raw, entity_type, role) "
+                        "SELECT em.record_id, em.entity_norm, em.entity_raw, em.entity_type, em.role "
+                        "FROM entity_mentions em JOIN _carry c ON c.record_id = em.record_id "
+                        "WHERE em.record_id NOT IN (SELECT record_id FROM newdb.entity_mentions)"
+                    )
+                    # keep the entity-name index current from the carried rows
+                    con_old.execute(
+                        "INSERT INTO newdb.entity_norms "
+                        "SELECT DISTINCT em.entity_norm "
+                        "FROM entity_mentions em JOIN _carry c ON c.record_id = em.record_id "
+                        "WHERE em.entity_norm IS NOT NULL "
+                        "EXCEPT SELECT entity_norm FROM newdb.entity_norms"
+                    )
+                finally:
+                    con_old.execute("DROP TABLE IF EXISTS _carry")
+                new_cols = [r[0] for r in con_old.execute('DESCRIBE newdb."sources"').fetchall()]
+                old_cols = {r[0] for r in con_old.execute('DESCRIBE "sources"').fetchall()}
+                cols = [c for c in new_cols if c in old_cols]
+                lst = ", ".join(f'"{c}"' for c in cols)
+                con_old.execute(
+                    f'INSERT INTO newdb."sources" ({lst}) SELECT {lst} FROM "sources" '
+                    f"WHERE source_id NOT IN ({ph}) ON CONFLICT (source_id) DO NOTHING",
+                    list(sids),
+                )
+                con_old.execute("DETACH newdb")
+            finally:
+                con_old.close()
+            _progress("Checking the carried-over data…")
+            con = dbmod.open_db(str(new_path))
+            # the whole file: every piece row (verified above) plus exactly
+            # the carried rows, minus any carried row that duplicates a piece
+            # row (same record, fetched live and from the piece)
+            total = con.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+            expected_total = (
+                sum(int(_meta_of(s).get("records") or 0) for s in sids) + old_carry - old_collided
+            )
+            if total != expected_total:
+                raise RuntimeError(
+                    f"new database has {total:,} records, expected {expected_total:,} "
+                    f"(pieces + carried rows)"
+                )
+            # live rows carried into a reinstalled source change its count
+            for sid in sids:
+                con.execute(
+                    "UPDATE sources SET records_total = "
+                    "(SELECT COUNT(*) FROM records WHERE source_id = ?) WHERE source_id = ?",
+                    [sid, sid],
+                )
+            for t in _REPLACE_CARRY:
+                if old_counts.get(t) is None:
+                    continue
+                got = con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                if got != old_counts[t]:
+                    raise RuntimeError(f"{t} did not carry over: {got} rows, expected {old_counts[t]}")
+            # the piece data is built with the current connectors, so every
+            # one-time migration is already applied in the new file: mark it,
+            # the way the first startup of a fresh install would
+            for name in _ONE_SHOT_MIGRATIONS:
+                dbmod._mark_migrated(con, name)
+            con.execute("CHECKPOINT")
+            con.close()
+            con = None
+            _progress("Switching over to the new database…")
+            # flush the old file's WAL (so the backup is complete), then
+            # release this process's hold on it
+            anchor = _ANCHOR["con"]
+            for attempt in range(8):
+                try:
+                    anchor.execute("CHECKPOINT")
+                    break
+                except duckdb.TransactionException:
+                    if attempt == 7:
+                        raise RuntimeError("could not flush the current database before the switch (another write is in progress)")
+                    time.sleep(1.5)
+            _close_anchor()
+            released_anchor = True
+            # in-flight request connections open and close the file one at a
+            # time; on Windows a rename of an open file fails, so retry until
+            # no handle is open
+            for attempt in range(40):
+                try:
+                    main_path.rename(old_bak)
+                except OSError:
+                    if attempt == 39:
+                        raise RuntimeError("the current database file is still in use — the switch could not happen")
+                    time.sleep(0.25)
+                    continue
+                try:
+                    new_path.rename(main_path)
+                    break
+                except OSError:
+                    old_bak.rename(main_path)
+                    raise RuntimeError("the switch failed after moving the current database — it has been put back")
+            wal = main_path.with_name(main_path.name + ".wal")
+            if wal.exists():
+                try:
+                    wal.rename(old_bak.with_name(old_bak.name + ".wal"))
+                except OSError:
+                    pass
+            for attempt in range(40):
+                try:
+                    old_bak.unlink()
+                    break
+                except OSError:
+                    if attempt == 39:
+                        _data_install_log("reinstall: the old database file could not be deleted yet (still open) — it will be removed on the next start")
+                    else:
+                        time.sleep(0.25)
+            swapped = True
+        except Exception as e:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+            # the anchor was released before the switch failed: hold the
+            # (still-current) file again so the app keeps working
+            if released_anchor:
+                try:
+                    _ANCHOR["con"] = dbmod.open_db(db_path)
+                except Exception:
+                    pass
+            _abort(f"{type(e).__name__}: {e}")
+            return
+        # hold the (new) file again, so the file lock is held and per-request
+        # connects stay cheap
+        try:
+            _ANCHOR["con"] = dbmod.open_db(db_path)
+        except Exception as e:
+            _data_install_log(f"reinstall: re-opening the anchor failed: {type(e).__name__}: {e}")
+        bump_data_version()
+        if swapped:
+            _data_install_log("reinstall: the new database is in place")
+            _replace_finalize("Reinstall finished — the new database is in place")
+
     def _data_job(jobs: list[tuple[str, str]], update: dict | None = None) -> None:
         # update = {"tag": <newer data release>, "manifest": {sid: meta}} —
         # set when the run installs the newer pieces a data release offers
@@ -1680,6 +2058,28 @@ def create_app(db_path: str) -> Flask:
             with _DATA_LOCK:
                 _DATA["bytes_total_all"] = sum(int(_meta_of(s).get("size") or 0) for s, _m in kept)
                 _DATA["rows_total_all"] = sum(int(_meta_of(s).get("records") or 0) for s, _m in kept)
+        # a full reinstall of the prebuilt set (forced, every prebuilt source
+        # selected, at least one source already has local rows) is a wipe &
+        # replace: it builds a new file beside the current one and swaps it
+        # in, instead of deleting and re-inserting into the existing data
+        # (the slow path). A partial install and a data-release update
+        # (update is set) keep the regular in-place path — they only touch
+        # their own pieces.
+        replace = (
+            update is None
+            and _DATA_FORCE["force"]
+            and kept
+            and all(mode == "prebuilt" for _, mode in kept)
+            and {sid for sid, _ in kept} == set(pieces_mod.PIECES)
+            and any(
+                con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [sid]).fetchone()[0] > 0
+                for sid, _ in kept
+            )
+        )
+        if replace:
+            con.close()
+            _replace_db_pipeline([sid for sid, _ in kept], pieces_cache, update)
+            return
         try:
             if batch and kept:
                 _prebuilt_pipeline([sid for sid, _ in kept], pieces_cache, con, update)
