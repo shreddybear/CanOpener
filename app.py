@@ -19,6 +19,20 @@ def _port_open(port: int) -> bool:
         return False
 
 
+def _server_ready(port: int) -> bool:
+    # an open port is not a ready app: the socket binds before the server
+    # can answer, so probe with a real request. The window must not leave
+    # its opening page until the app actually responds (a premature load is
+    # how the browser's error page used to flash at startup).
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as r:
+            return 200 <= r.status < 300
+    except Exception:
+        return False
+
+
 def _lan_ip() -> str:
     """IP of the interface with the default route — the LAN this box is on.
 
@@ -346,6 +360,8 @@ def _say_native(title: str, message: str) -> None:
     exists (on a first launch with a pending migration there is no window yet).
     Windows: a real message box; elsewhere: the console (the console build has
     one)."""
+    import sys
+
     if sys.platform == "win32":
         try:
             import ctypes
@@ -582,27 +598,53 @@ class _ReportBridge:
             pass
 
 
-_OPENING_HTML = (
-    "<!doctype html><html><head><meta charset='utf-8'>"
-    "<style>"
-    "body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;"
-    "background:#101722;color:#dde6f1;font-family:system-ui,'Segoe UI',sans-serif;}"
-    ".box{text-align:center;padding:24px;}"
-    ".title{font-size:18px;font-weight:600;}"
-    ".sub{margin-top:12px;font-size:13px;color:#97a4b8;}"
-    "</style></head><body><div class='box'>"
-    "<div class='title'>Opening your data…</div>"
-    "<div class='sub'>this can take a minute on a first run</div>"
-    "</div></body></html>"
-)
+def _page_url(body: str) -> str:
+    # a data: URL, so the page needs no server (the database — and the
+    # server that would serve a page — may still be opening)
+    import urllib.parse
+
+    return "data:text/html," + urllib.parse.quote(
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<style>"
+        "body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;"
+        "background:#101722;color:#dde6f1;font-family:system-ui,'Segoe UI',sans-serif;}"
+        ".box{text-align:center;padding:24px;max-width:420px;}"
+        ".logo{width:120px;height:120px;}"
+        ".title{margin-top:16px;font-size:18px;font-weight:600;}"
+        ".sub{margin-top:12px;font-size:13px;color:#97a4b8;}"
+        "</style></head><body><div class='box'>" + body + "</div></body></html>"
+    )
+
+
+def _logo_tag() -> str:
+    p = ROOT / "app" / "static" / "img" / "logo-256.png"
+    if not p.exists():
+        return ""
+    import base64
+
+    return (
+        "<img class='logo' alt='' src='data:image/png;base64,"
+        + base64.b64encode(p.read_bytes()).decode("ascii")
+        + "'/>"
+    )
 
 
 def _opening_page_url() -> str:
-    # a data: URL, so the opening page needs no server (the database — and
-    # the server that would serve a page — is still being opened)
-    import urllib.parse
+    return _page_url(
+        _logo_tag()
+        + "<div class='title'>Opening your data…</div>"
+        "<div class='sub'>this can take a minute on a first run</div>"
+    )
 
-    return "data:text/html," + urllib.parse.quote(_OPENING_HTML)
+
+def _error_page_url(title: str, sub: str) -> str:
+    import html as _html
+
+    return _page_url(
+        _logo_tag()
+        + "<div class='title'>" + _html.escape(title) + "</div>"
+        + "<div class='sub'>" + _html.escape(sub) + "</div>"
+    )
 
 
 def _window_opener(db_path: str, port: int, window) -> None:
@@ -648,14 +690,35 @@ def _window_opener(db_path: str, port: int, window) -> None:
     register_shutdown_hooks(servers)
     import threading
 
-    threading.Thread(
-        target=lambda: _serve(app, "127.0.0.1", port, servers),
-        daemon=True,
-    ).start()
-    for _ in range(50):
-        if _port_open(port):
-            break
-        time.sleep(0.2)
+    def _serve_guarded() -> None:
+        try:
+            _serve(app, "127.0.0.1", port, servers)
+        except Exception:
+            # a dead server thread is rare (the port was free a moment ago
+            # and another process took it, for instance) — record it where
+            # the logo page's error text points
+            try:
+                (ROOT / "canopener-error.log").write_text(traceback.format_exc(), encoding="utf-8")
+            except OSError:
+                pass
+
+    serve_t = threading.Thread(target=_serve_guarded, daemon=True)
+    serve_t.start()
+    # wait until the app actually answers — not just until the port opens
+    # (the socket binds before it can serve), and not for a fixed time
+    # (a slow first run used to time out and load a dead port, which the
+    # browser showed as an error page). The logo page stays up until then.
+    while not _server_ready(port):
+        if not serve_t.is_alive():
+            # the server died before it could answer: say so on the logo
+            # page instead of leaving the window spinning or loading an
+            # error page
+            window.load_url(_error_page_url(
+                "The built-in server stopped before it could start.",
+                "Details are in canopener-error.log next to the app.",
+            ))
+            return
+        time.sleep(0.5)
     window.load_url(f"http://127.0.0.1:{port}")
 
 
