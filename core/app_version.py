@@ -6,4 +6,4 @@ It is a single constant the release process bumps on every app release,
 alongside the data tag in core/pieces.json — keep the two in step.
 """
 
-APP_TAG = "app-2026-12-31"
+APP_TAG = "app-2027-01-01"
