@@ -1361,6 +1361,12 @@ def create_app(db_path: str) -> Flask:
         "percent": 0, "bytes_done": 0, "bytes_total": 0, "message": "",
         "done": [], "failed": [], "skipped": [], "records": 0,
         "started_at": None, "finished_at": None,
+        # two-stage progress (0.7): per-stage lines + the bytes+rows bar
+        "bytes_total_all": 0, "bytes_done_all": 0,
+        "rows_total_all": 0, "rows_done_all": 0,
+        "dl_index": 0, "dl_of": 0, "dl_source": None, "dl_rate": 0.0, "dl_eta": None,
+        "ins_index": 0, "ins_of": 0, "ins_source": None, "ins_rate": 0.0, "ins_eta": None,
+        "last_progress_at": None, "last_progress_source": None,
     }
     _DATA_FORCE = {"force": False}
     _DATA_LOCK = threading.RLock()
@@ -1391,7 +1397,38 @@ def create_app(db_path: str) -> Flask:
 
     def _data_status() -> dict:
         with _DATA_LOCK:
-            return json.loads(json.dumps(_DATA))
+            st = json.loads(json.dumps(_DATA))
+            if st["state"] == "running" and st["last_progress_at"]:
+                # a single-transaction ingest (or a stalled transfer) can
+                # run a long time between reported events; past 60 s, say
+                # so instead of letting the bar look frozen
+                idle = time.time() - st["last_progress_at"]
+                if idle >= 60:
+                    st["stalled"] = True
+                    st["stall_seconds"] = int(idle)
+                    st["stall_source"] = st["last_progress_source"]
+            else:
+                st["stalled"] = False
+            # the overall bar is half downloaded bytes + half loaded rows,
+            # so a run with both stages running never looks idle
+            if st.get("bytes_total_all") and st.get("rows_total_all"):
+                if st["state"] == "done":
+                    st["percent"] = 100  # a finished run is finished, gaps noted per source
+                elif st["state"] == "running":
+                    bf = min(1.0, st["bytes_done_all"] / st["bytes_total_all"])
+                    rf = min(1.0, st["rows_done_all"] / st["rows_total_all"])
+                    st["percent"] = round(100 * (0.5 * bf + 0.5 * rf))
+        return st
+
+    def _data_reset_progress(n_jobs: int) -> None:
+        # caller holds _DATA_LOCK: a new run starts from a clean slate so
+        # the previous run's stage lines never leak into this one
+        _DATA.update(
+            bytes_total_all=0, bytes_done_all=0, rows_total_all=0, rows_done_all=0,
+            dl_index=0, dl_of=n_jobs, dl_source=None, dl_rate=0.0, dl_eta=None,
+            ins_index=0, ins_of=n_jobs, ins_source=None, ins_rate=0.0, ins_eta=None,
+            last_progress_at=time.time(), last_progress_source=None,
+        )
 
     def _data_install_log(line: str) -> None:
         # the packaged exe has no console: mirror every data-install step to
@@ -1433,9 +1470,17 @@ def create_app(db_path: str) -> Flask:
         db_dir = pathlib.Path(db_path)
 
         def _download_worker() -> None:
-            for sid in sids:
+            of = len(sids)
+            done_base = 0  # bytes of pieces fully downloaded
+            with _DATA_LOCK:
+                tot_bytes = _DATA["bytes_total_all"]
+            for i, sid in enumerate(sids):
                 url, meta = _piece_source(sid, update)
                 m = meta or pieces_mod.PIECES[sid]
+                _data_set(dl_index=i + 1, dl_of=of, dl_source=sid, dl_rate=0.0, dl_eta=None,
+                          phase="downloading", bytes_done=0, bytes_total=int(m.get("size") or 0),
+                          last_progress_at=time.time(), last_progress_source=sid,
+                          message=f"Downloading {sid}…")
                 # free disk before each download: the compressed piece, the
                 # unpacked database, and the main database's growth, with
                 # margin — the pieces and the database share this filesystem
@@ -1454,10 +1499,13 @@ def create_app(db_path: str) -> Flask:
                     continue
                 t0 = time.time()
                 _last = {"t": 0.0}
+                _rate = {"t": t0, "b": 0}
 
                 def prog(done, total, msg, _sid=sid):
                     _data_set(bytes_done=done, bytes_total=total, phase="downloading",
-                              message=f"Downloading {_sid} — {msg}")
+                              message=f"Downloading {_sid} — {msg}",
+                              bytes_done_all=done_base + done,
+                              last_progress_at=time.time(), last_progress_source=_sid)
                     now = time.time()
                     # one console/log line per second of transfer: bytes, not %
                     if now - _last["t"] >= 1.0 or done >= total:
@@ -1467,6 +1515,16 @@ def create_app(db_path: str) -> Flask:
                             f"{_sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
                             f" @ {rate / 2**20:.1f} MB/s"
                         )
+                    window = max(now - _rate["t"], 0.25)
+                    win_rate = max(0.0, (done - _rate["b"]) / window)
+                    _rate["t"] = now
+                    _rate["b"] = done
+                    if done >= total:
+                        win_rate = done / max(now - t0, 0.25)
+                    _data_set(
+                        dl_rate=win_rate,
+                        dl_eta=((max(0, tot_bytes - done_base - done) / win_rate) if win_rate > 0 else None),
+                    )
 
                 raw = None
                 last_err: Exception | None = None
@@ -1490,30 +1548,62 @@ def create_app(db_path: str) -> Flask:
                     _data_set(failed=failed, message=f"{sid} failed to download — continuing with the rest")
                     _data_install_log(f"{sid}: FAILED download after {time.time() - t0:.0f} s — {err}")
                     continue
+                done_base += int(m.get("size") or 0)
                 _data_install_log(f"{sid}: piece ready in {time.time() - t0:.0f} s — queued for install")
                 q.put((sid, raw, m))
             q.put(None)  # sentinel: every download attempt is finished
+            # every piece is queued or failed — the download stage is done,
+            # so its line goes away instead of showing the last piece forever
+            _data_set(dl_index=0, dl_source=None, dl_rate=0.0, dl_eta=None,
+                      bytes_done_all=done_base)
 
         def _install_worker() -> None:
+            of = len(sids)
+            rows_done = 0
+            rates: list[float] = []  # rows/s of the recent pieces
+            with _DATA_LOCK:
+                tot_rows = _DATA["rows_total_all"]
             n_done = 0
             while True:
                 item = q.get()
                 if item is None:
                     break
                 sid, raw, m = item
+                cur_rate = sum(rates) / len(rates) if rates else 0.0
                 _data_set(index=n_done, source=sid, phase="ingesting",
+                          ins_index=n_done + 1, ins_of=of, ins_source=sid,
+                          ins_rate=cur_rate,
+                          ins_eta=((max(0, tot_rows - rows_done) / cur_rate) if cur_rate > 0 else None),
+                          rows_done_all=rows_done,
+                          last_progress_at=time.time(), last_progress_source=sid,
                           message=f"Installing {sid} into the database…")
                 t0 = time.time()
                 try:
                     n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=False, meta=m)
                     bump_data_version()
+                    dt = max(time.time() - t0, 0.25)
+                    rates.append(n / dt)
+                    if len(rates) > 5:
+                        rates.pop(0)
+                    cur_rate = sum(rates) / len(rates)
+                    rows_done += n
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
                         recs = _DATA["records"] + n
                     _data_set(done=done, records=recs, index=n_done + 1,
+                              rows_done_all=rows_done,
+                              ins_rate=cur_rate,
+                              ins_eta=((max(0, tot_rows - rows_done) / cur_rate) if cur_rate > 0 else None),
+                              last_progress_at=time.time(), last_progress_source=sid,
                               message=f"{sid}: {n:,} records installed")
-                    _data_install_log(f"{sid}: done — {n:,} records installed in {time.time() - t0:.0f} s")
+                    _data_install_log(f"{sid}: done — {n:,} records installed in {dt:.0f} s")
                     n_done += 1
+                    if q.qsize() == 0:
+                        # nothing is queued yet: the worker is about to block
+                        # on the queue, waiting for the download stage — don't
+                        # keep showing the piece that just finished as if it
+                        # were still being installed
+                        _data_set(ins_index=0, ins_source=None, ins_eta=None)
                 except Exception as e:
                     err = f"{type(e).__name__}: {e}"
                     with _DATA_LOCK:
@@ -1580,30 +1670,59 @@ def create_app(db_path: str) -> Flask:
             kept.append((sid, mode))
         if not kept:
             _data_install_log("nothing to do — every source is already installed")
+        # the progress lines + overall bar need the run's totals up front —
+        # the manifest knows every piece's size and row count
+        if kept and all(mode == "prebuilt" for _, mode in kept):
+            def _meta_of(sid: str) -> dict:
+                if update and sid in update["manifest"]:
+                    return update["manifest"][sid]
+                return pieces_mod.PIECES.get(sid) or {}
+            with _DATA_LOCK:
+                _DATA["bytes_total_all"] = sum(int(_meta_of(s).get("size") or 0) for s, _m in kept)
+                _DATA["rows_total_all"] = sum(int(_meta_of(s).get("records") or 0) for s, _m in kept)
         try:
             if batch and kept:
                 _prebuilt_pipeline([sid for sid, _ in kept], pieces_cache, con, update)
             else:
+                rows_done = 0
+                n_kept = len(kept)
                 for i, (sid, mode) in enumerate(kept):
                     _data_set(index=i, source=sid, phase="starting", bytes_done=0, bytes_total=0,
                               message=f"Starting {sid}…")
                     t0 = time.time()
                     _last = {"t": 0.0}
+                    _rate = {"t": t0, "b": 0}
                     try:
                         if mode == "prebuilt":
                             url, meta = _piece_source(sid, update)
+                            m = meta or pieces_mod.PIECES.get(sid) or {}
+                            piece_size = int(m.get("size") or 0)
+                            _data_set(dl_index=i + 1, dl_of=n_kept, dl_source=sid, dl_rate=0.0, dl_eta=None,
+                                      last_progress_at=t0, last_progress_source=sid)
 
-                            def prog(done, total, msg):
-                                _data_set(bytes_done=done, bytes_total=total, phase="downloading", message=msg)
+                            def prog(done, total, msg, _sid=sid):
+                                _data_set(bytes_done=done, bytes_total=total, phase="downloading", message=msg,
+                                          bytes_done_all=done,
+                                          last_progress_at=time.time(), last_progress_source=_sid)
                                 now = time.time()
                                 # one console/log line per second of transfer: bytes, not %
                                 if now - _last["t"] >= 1.0 or done >= total:
                                     _last["t"] = now
                                     rate = done / max(now - t0, 0.25)
                                     _data_install_log(
-                                        f"{sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
+                                        f"{_sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
                                         f" @ {rate / 2**20:.1f} MB/s"
                                     )
+                                window = max(now - _rate["t"], 0.25)
+                                win_rate = max(0.0, (done - _rate["b"]) / window)
+                                _rate["t"] = now
+                                _rate["b"] = done
+                                if done >= total:
+                                    win_rate = done / max(now - t0, 0.25)
+                                _data_set(
+                                    dl_rate=win_rate,
+                                    dl_eta=((max(0, piece_size - done) / win_rate) if win_rate > 0 else None),
+                                )
 
                             _data_install_log(f"{sid}: piece url {url}")
                             raw = (
@@ -1611,20 +1730,30 @@ def create_app(db_path: str) -> Flask:
                                 if meta is not None
                                 else pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
                             )
-                            _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
+                            _data_set(phase="ingesting", message=f"Installing {sid} into the database…",
+                                      ins_index=i + 1, ins_of=n_kept, ins_source=sid,
+                                      ins_rate=0.0, ins_eta=None, rows_done_all=rows_done,
+                                      last_progress_at=time.time(), last_progress_source=sid)
                             _data_install_log(f"{sid}: piece ready — installing into the database")
                             n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=True, meta=meta)
+                            rows_done += n
+                            _data_set(rows_done_all=rows_done,
+                                      ins_rate=(n / max(time.time() - t0, 0.25)),
+                                      ins_eta=None)
                         else:  # official
                             m = setup_mod.MANIFEST[sid]
 
-                            def fprint(msg):
-                                _data_set(phase="fetching", message=str(msg))
-                                _data_install_log(f"{sid}: {msg}")
+                            def fprint(msg, _sid=sid):
+                                _data_set(phase="fetching", message=str(msg),
+                                          last_progress_at=time.time(), last_progress_source=_sid)
+                                _data_install_log(f"{_sid}: {msg}")
 
                             dest = m["fetch"](official_cache / sid, print=fprint)
-                            _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
+                            _data_set(phase="ingesting", message=f"Installing {sid} into the database…",
+                                      last_progress_at=time.time(), last_progress_source=sid)
                             connector = registry.REGISTRY[sid](str(dest))
                             n = connector.ingest(con)["records_ingested"]
+                            rows_done += n
                             # connector.ingest already synced this source's
                             # norms into entity_norms — no full re-scan
                             con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
@@ -1809,6 +1938,7 @@ def create_app(db_path: str) -> Flask:
             # state is written only here, once it is certain the run will start
             _DATA_FORCE["force"] = force
             _DATA["skipped"] = [dict(s) for s in skipped_pre]
+            _data_reset_progress(len(jobs))
             _DATA.update(
                 state="running", index=0, total=len(jobs), source=None, phase="starting",
                 percent=0, bytes_done=0, bytes_total=0, message=f"Starting {len(jobs)} source(s)…",
@@ -1921,6 +2051,7 @@ def create_app(db_path: str) -> Flask:
             # force: the run exists to replace the installed pieces
             _DATA_FORCE["force"] = True
             _DATA["skipped"] = []
+            _data_reset_progress(len(jobs))
             _DATA.update(
                 state="running", index=0, total=len(jobs), source=None, phase="starting",
                 percent=0, bytes_done=0, bytes_total=0,

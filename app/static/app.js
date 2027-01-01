@@ -1456,6 +1456,16 @@ function dmProgress() {
   dmPollProgress();
 }
 
+let DM_CLOG = { key: "", t: 0 };
+
+function dmFmtEta(s) {
+  if (s == null) return "";
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + "s left";
+  const m = Math.floor(s / 60);
+  return (s % 60) ? m + "m " + (s % 60) + "s left" : m + "m left";
+}
+
 async function dmPollProgress() {
   let st;
   try { st = await api("/api/data/status"); }
@@ -1465,28 +1475,49 @@ async function dmPollProgress() {
     DM_BAR.set(st.percent || 0, bit + (st.percent || 0) + "%");
   }
   $("dm-fill").style.width = (st.percent || 0) + "%";
-  const phaseText = {
-    downloading: "downloading", fetching: "fetching from the official source",
-    ingesting: "installing into the database", starting: "starting",
-  }[st.phase] || st.phase;
-  const bits = [];
-  if (st.total) bits.push(`${st.index + 1} / ${st.total} — ${st.source}`);
-  if (phaseText) bits.push(phaseText);
-  if (st.bytes_total) {
-    // bytes, not % — the number that proves the transfer is real
-    const fmt = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : (b / 1048576).toFixed(1) + " MB");
-    bits.push(`${fmt(st.bytes_done)} / ${fmt(st.bytes_total)}`);
+  // the two live lines — the download stage and the install stage, each
+  // with its rate and the time it still has; the bar above is the sum
+  const fmtRate = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB/s" : (b / 1048576).toFixed(1) + " MB/s";
+  const dlLine = (st.state === "running" && st.dl_source && st.dl_index > 0)
+    ? `Downloading ${st.dl_source} ${st.dl_index} of ${st.dl_of}` +
+      (st.dl_rate ? " · " + fmtRate(st.dl_rate) : "") +
+      (dmFmtEta(st.dl_eta) ? " · " + dmFmtEta(st.dl_eta) : "")
+    : "";
+  const insLine = (st.state === "running" && st.ins_source && st.ins_index > 0)
+    ? `Installing ${st.ins_source} ${st.ins_index} of ${st.ins_of}` +
+      (st.ins_rate ? " · " + Math.round(st.ins_rate).toLocaleString() + " rows/s" : "") +
+      (dmFmtEta(st.ins_eta) ? " · " + dmFmtEta(st.ins_eta) : "")
+    : "";
+  if (st.state === "running") {
+    $("dm-stage").classList.remove("hidden");
+    $("dm-dl-line").textContent = dlLine;
+    $("dm-ins-line").textContent = insLine;
+    $("dm-stall-line").textContent = st.stalled
+      ? `still working on ${st.stall_source || "the data"}, last update ${st.stall_seconds}s ago`
+      : "";
+    // the message line keeps only what the two lines do not say
+    const note = [];
+    if (st.failed && st.failed.length) {
+      note.push(`${st.failed.length} failed: ${st.failed.map((f) => f.id).join(", ")}`);
+    }
+    if (st.skipped && st.skipped.length) {
+      note.push(`${st.skipped.length} skipped (already installed)`);
+    }
+    $("dm-prog-msg").textContent = note.join(" · ");
+    // the same lines in the Console — when the work moves on, and on a
+    // 10 s heartbeat, so a long single piece does not go silent
+    const lines = [dlLine, insLine].filter(Boolean);
+    if (lines.length) {
+      const key = st.dl_source + st.dl_index + "|" + st.ins_source + st.ins_index + "|" + (st.stalled ? "stalled" : "");
+      const now = Date.now();
+      if (key !== DM_CLOG.key || now - DM_CLOG.t >= 10000) {
+        clog("data install: " + lines.join("  ·  ") + (st.stalled ? "  ·  " + $("dm-stall-line").textContent : ""));
+        DM_CLOG = { key, t: now };
+      }
+    }
+  } else {
+    $("dm-stage").classList.add("hidden");
   }
-  if (st.message) bits.push(st.message);
-  if (st.failed && st.failed.length) {
-    // the bar counts attempts, not successes — say out loud what failed
-    bits.push(`${st.failed.length} failed: ${st.failed.map((f) => f.id).join(", ")}`);
-  }
-  if (st.skipped && st.skipped.length) {
-    bits.push(`${st.skipped.length} skipped (already installed)`);
-  }
-  bits.push((st.percent || 0) + "%");
-  $("dm-prog-msg").textContent = bits.filter(Boolean).join(" · ");
   if (st.state === "done") {
     clearInterval(DM_TIMER); DM_TIMER = null;
     $("dm-start").disabled = false;
