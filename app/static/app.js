@@ -1456,6 +1456,8 @@ let DM_BAR = null;
 function dmProgress() {
   $("dm-prog").classList.remove("hidden");
   $("dm-fill").style.width = "0%";
+  $("dm-dl-fill").style.width = "0%";
+  $("dm-ins-fill").style.width = "0%";
   $("dm-prog-msg").textContent = "Running in the background — the app keeps working.";
   $("dm-start").disabled = true;
   if (DM_BAR) DM_BAR.kill();
@@ -1530,6 +1532,18 @@ async function dmPollProgress() {
     $("dm-stage").classList.remove("hidden");
     $("dm-dl-line").textContent = dlLine;
     $("dm-ins-line").textContent = insLine;
+    // each stage row has its own bar, next to its line: the download bar
+    // fills as the pieces' bytes come in, the install bar as the records
+    // are in; a row is hidden while its stage has nothing to say, and a
+    // bar is hidden when its stage has no known total (mixed runs)
+    const dlf = st.bytes_total_all ? Math.min(1, st.bytes_done_all / st.bytes_total_all) : 0;
+    const insf = st.rows_total_all ? Math.min(1, st.rows_done_all / st.rows_total_all) : 0;
+    $("dm-dl-fill").style.width = Math.round(dlf * 100) + "%";
+    $("dm-ins-fill").style.width = Math.round(insf * 100) + "%";
+    $("dm-dl-bar").style.display = st.bytes_total_all ? "" : "none";
+    $("dm-ins-bar").style.display = st.rows_total_all ? "" : "none";
+    $("dm-dl-row").style.display = dlLine ? "flex" : "none";
+    $("dm-ins-row").style.display = insLine ? "flex" : "none";
     $("dm-stall-line").textContent = st.stalled
       ? `still working on ${st.stall_source || "the data"}, last update ${st.stall_seconds}s ago`
       : "";

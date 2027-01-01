@@ -363,6 +363,9 @@ a { color: var(--acc); }
 .dm-stage { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
 .dm-stage.hidden { display: none; }
 .dm-stage-line { font-variant-numeric: tabular-nums; }
+.dm-stage-row { display: flex; align-items: center; gap: 8px; }
+.dm-stagebar { flex: none; width: 120px; height: 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.dm-stagefill { height: 100%; width: 0%; background: var(--acc); transition: width .4s; }
 .dm-stall-line { color: var(--warn, #d9a441); font-style: italic; }
 .dm-foot {
   margin-top: 14px; font-size: 12.5px; color: var(--dim);
