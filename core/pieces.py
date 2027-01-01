@@ -94,14 +94,16 @@ def fetch_piece_meta(source_id: str, url: str, meta: dict, cache_dir: pathlib.Pa
     zst = cache_dir / meta["file"]
     h = hashlib.sha256()
     if zst.exists() and zst.stat().st_size == meta["size"]:
+        done = 0
         with open(zst, "rb") as f:
             while True:
                 chunk = f.read(_CHUNK)
                 if not chunk:
                     break
+                done += len(chunk)
                 h.update(chunk)
                 if progress:
-                    progress(len(chunk), meta["size"], f"hashing cached {source_id}")
+                    progress(done, meta["size"], f"hashing cached {source_id}")
     else:
         if zst.exists():
             zst.unlink()

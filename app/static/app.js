@@ -1485,12 +1485,24 @@ async function dmPollProgress() {
   }
   $("dm-fill").style.width = (st.percent || 0) + "%";
   // the two live lines — the download stage and the install stage, each
-  // with its rate and the time it still has; the bar above is the sum
+  // with its rate and the time it still has; the bar above is the sum.
+  // The download line never goes blank mid-run: while the downloader waits
+  // on the installer it says so, with the pieces already in hand
   const fmtRate = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB/s" : (b / 1048576).toFixed(1) + " MB/s";
-  const dlLine = (st.state === "running" && st.dl_source && st.dl_index > 0)
-    ? `Downloading ${st.dl_source} ${st.dl_index} of ${st.dl_of}` +
-      (st.dl_rate ? " · " + fmtRate(st.dl_rate) : "") +
-      (dmFmtEta(st.dl_eta) ? " · " + dmFmtEta(st.dl_eta) : "")
+  const fmtBytes = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB"
+    : b >= 1048576 ? Math.round(b / 1048576) + " MB"
+    : Math.max(1, Math.round(b / 1024)) + " KB";
+  const dlLine = st.state === "running"
+    ? (st.dl_state === "waiting"
+        ? `Downloaded ${st.dl_done_n} of ${st.dl_of} — waiting for install`
+        : (st.dl_source && st.dl_index > 0)
+          ? `Downloading ${st.dl_source} ${st.dl_index} of ${st.dl_of}`
+            + ((st.bytes_done || st.bytes_total)
+                ? " · " + fmtBytes(st.bytes_done || 0) + " of " + fmtBytes(st.bytes_total)
+                : "")
+            + (st.dl_rate ? " · " + fmtRate(st.dl_rate) : "")
+            + (dmFmtEta(st.dl_eta) ? " · " + dmFmtEta(st.dl_eta) : "")
+          : "")
     : "";
   // the install line lives inside the current piece: the rows done of the
   // piece (clearing = old rows removed, loading = piece rows in), a rate

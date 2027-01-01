@@ -1365,6 +1365,10 @@ def create_app(db_path: str) -> Flask:
         "bytes_total_all": 0, "bytes_done_all": 0,
         "rows_total_all": 0, "rows_done_all": 0,
         "dl_index": 0, "dl_of": 0, "dl_source": None, "dl_rate": 0.0, "dl_eta": None,
+        # "downloading" while a piece is transferring; "waiting" while the
+        # downloader is blocked on the installer (the line says so instead
+        # of going blank), dl_done_n = pieces fully downloaded so far
+        "dl_state": None, "dl_done_n": 0,
         "ins_index": 0, "ins_of": 0, "ins_source": None, "ins_rate": 0.0, "ins_eta": None,
         # live row counts inside the current piece (clearing = old rows
         # removed so far; loading = piece rows in so far, of records+mentions)
@@ -1439,6 +1443,7 @@ def create_app(db_path: str) -> Flask:
         _DATA.update(
             bytes_total_all=0, bytes_done_all=0, rows_total_all=0, rows_done_all=0,
             dl_index=0, dl_of=n_jobs, dl_source=None, dl_rate=0.0, dl_eta=None,
+            dl_state=None, dl_done_n=0,
             ins_index=0, ins_of=n_jobs, ins_source=None, ins_rate=0.0, ins_eta=None,
             ins_rows_done=0, ins_rows_total=0, ins_stage=None,
             last_progress_at=time.time(), last_progress_source=None,
@@ -1449,13 +1454,28 @@ def create_app(db_path: str) -> Flask:
         # every wipe/load batch, so the install line carries real rows, a
         # rate over the recent seconds, and the time left in this piece —
         # instead of a per-piece average that only updates when the piece ends
-        state = {"t": time.time(), "b": 0}
+        samples: list[tuple[float, int]] = []  # (time, rows)
+        stage_now = [None]
 
         def prog(stage, done, total):
             now = time.time()
-            win_rate = max(0.0, (done - state["b"]) / max(now - state["t"], 0.25))
-            state["t"] = now
-            state["b"] = done
+            # the row counter restarts at each stage (clearing counts old
+            # rows removed, loading counts piece rows in), so the window
+            # starts fresh when the stage changes
+            if stage != stage_now[0]:
+                samples.clear()
+                stage_now[0] = stage
+            # rate over the recent ~5 s: the batches report at uneven
+            # intervals, and a window as short as one gap floors at the
+            # batch size and under-reports the real speed
+            samples.append((now, done))
+            while samples and now - samples[0][0] > 5.0:
+                samples.pop(0)
+            if len(samples) >= 2:
+                wt, wb = samples[0]
+                win_rate = max(0.0, (done - wb) / max(now - wt, 0.25))
+            else:
+                win_rate = 0.0
             kw = dict(ins_rows_done=done, ins_rows_total=total or 0,
                       ins_stage=stage, last_progress_at=now, last_progress_source=sid)
             if stage in ("clearing", "loading") and win_rate > 0:
@@ -1512,12 +1532,14 @@ def create_app(db_path: str) -> Flask:
         def _download_worker() -> None:
             of = len(sids)
             done_base = 0  # bytes of pieces fully downloaded
+            dl_done = 0    # pieces fully downloaded (for the waiting line)
             with _DATA_LOCK:
                 tot_bytes = _DATA["bytes_total_all"]
             for i, sid in enumerate(sids):
                 url, meta = _piece_source(sid, update)
                 m = meta or pieces_mod.PIECES[sid]
                 _data_set(dl_index=i + 1, dl_of=of, dl_source=sid, dl_rate=0.0, dl_eta=None,
+                          dl_state="downloading",
                           phase="downloading", bytes_done=0, bytes_total=int(m.get("size") or 0),
                           last_progress_at=time.time(), last_progress_source=sid,
                           message=f"Downloading {sid}…")
@@ -1539,7 +1561,7 @@ def create_app(db_path: str) -> Flask:
                     continue
                 t0 = time.time()
                 _last = {"t": 0.0}
-                _rate = {"t": t0, "b": 0}
+                _dl_samples: list[tuple[float, int]] = []  # (time, bytes)
 
                 def prog(done, total, msg, _sid=sid):
                     _data_set(bytes_done=done, bytes_total=total, phase="downloading",
@@ -1555,10 +1577,17 @@ def create_app(db_path: str) -> Flask:
                             f"{_sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
                             f" @ {rate / 2**20:.1f} MB/s"
                         )
-                    window = max(now - _rate["t"], 0.25)
-                    win_rate = max(0.0, (done - _rate["b"]) / window)
-                    _rate["t"] = now
-                    _rate["b"] = done
+                    # rate over the recent ~5 s: progress comes per chunk,
+                    # so a window as short as the chunk interval would floor
+                    # at the chunk size and under-report the real speed
+                    _dl_samples.append((now, done))
+                    while _dl_samples and now - _dl_samples[0][0] > 5.0:
+                        _dl_samples.pop(0)
+                    if len(_dl_samples) >= 2:
+                        wt, wb = _dl_samples[0]
+                        win_rate = max(0.0, (done - wb) / max(now - wt, 0.25))
+                    else:
+                        win_rate = 0.0
                     if done >= total:
                         win_rate = done / max(now - t0, 0.25)
                     _data_set(
@@ -1589,12 +1618,20 @@ def create_app(db_path: str) -> Flask:
                     _data_install_log(f"{sid}: FAILED download after {time.time() - t0:.0f} s — {err}")
                     continue
                 done_base += int(m.get("size") or 0)
+                dl_done += 1
                 _data_install_log(f"{sid}: piece ready in {time.time() - t0:.0f} s — queued for install")
+                # put() blocks while the install worker is behind — say the
+                # download line is waiting instead of keeping the finished
+                # piece looking like it is still downloading
+                _data_set(dl_state="waiting", dl_done_n=dl_done,
+                          last_progress_at=time.time(), last_progress_source=sid)
                 q.put((sid, raw, m))
             q.put(None)  # sentinel: every download attempt is finished
-            # every piece is queued or failed — the download stage is done,
-            # so its line goes away instead of showing the last piece forever
-            _data_set(dl_index=0, dl_source=None, dl_rate=0.0, dl_eta=None,
+            # the download stage is done but the install stage may still be
+            # working — the line says how many pieces are in, waiting for
+            # install, instead of going blank
+            _data_set(dl_state="waiting", dl_done_n=dl_done,
+                      last_progress_at=time.time(), last_progress_source=None,
                       bytes_done_all=done_base)
 
         def _install_worker() -> None:
@@ -2126,13 +2163,14 @@ def create_app(db_path: str) -> Flask:
                               message=f"Starting {sid}…")
                     t0 = time.time()
                     _last = {"t": 0.0}
-                    _rate = {"t": t0, "b": 0}
+                    _dl_samples: list[tuple[float, int]] = []  # (time, bytes)
                     try:
                         if mode == "prebuilt":
                             url, meta = _piece_source(sid, update)
                             m = meta or pieces_mod.PIECES.get(sid) or {}
                             piece_size = int(m.get("size") or 0)
                             _data_set(dl_index=i + 1, dl_of=n_kept, dl_source=sid, dl_rate=0.0, dl_eta=None,
+                                      dl_state="downloading", bytes_done=0, bytes_total=piece_size,
                                       last_progress_at=t0, last_progress_source=sid)
 
                             def prog(done, total, msg, _sid=sid):
@@ -2148,10 +2186,18 @@ def create_app(db_path: str) -> Flask:
                                         f"{_sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
                                         f" @ {rate / 2**20:.1f} MB/s"
                                     )
-                                window = max(now - _rate["t"], 0.25)
-                                win_rate = max(0.0, (done - _rate["b"]) / window)
-                                _rate["t"] = now
-                                _rate["b"] = done
+                                # rate over the recent ~5 s: progress comes
+                                # per chunk, so a window as short as the
+                                # chunk interval would floor at the chunk
+                                # size and under-report the real speed
+                                _dl_samples.append((now, done))
+                                while _dl_samples and now - _dl_samples[0][0] > 5.0:
+                                    _dl_samples.pop(0)
+                                if len(_dl_samples) >= 2:
+                                    wt, wb = _dl_samples[0]
+                                    win_rate = max(0.0, (done - wb) / max(now - wt, 0.25))
+                                else:
+                                    win_rate = 0.0
                                 if done >= total:
                                     win_rate = done / max(now - t0, 0.25)
                                 _data_set(
@@ -2165,6 +2211,10 @@ def create_app(db_path: str) -> Flask:
                                 if meta is not None
                                 else pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
                             )
+                            # this piece is in hand: the download line reports
+                            # it as waiting while the install of it runs
+                            _data_set(dl_state="waiting", dl_done_n=i + 1,
+                                      last_progress_at=time.time(), last_progress_source=sid)
                             siprog = _piece_progress(sid)
                             _data_set(phase="ingesting", message=f"Installing {sid} into the database…",
                                       ins_index=i + 1, ins_of=n_kept, ins_source=sid,
