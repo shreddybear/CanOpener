@@ -1492,10 +1492,27 @@ async function dmPollProgress() {
       (st.dl_rate ? " · " + fmtRate(st.dl_rate) : "") +
       (dmFmtEta(st.dl_eta) ? " · " + dmFmtEta(st.dl_eta) : "")
     : "";
-  const insLine = (st.state === "running" && st.ins_source && st.ins_index > 0)
-    ? `Installing ${st.ins_source} ${st.ins_index} of ${st.ins_of}` +
-      (st.ins_rate ? " · " + Math.round(st.ins_rate).toLocaleString() + " rows/s" : "") +
-      (dmFmtEta(st.ins_eta) ? " · " + dmFmtEta(st.ins_eta) : "")
+  // the install line lives inside the current piece: the rows done of the
+  // piece (clearing = old rows removed, loading = piece rows in), a rate
+  // over the recent seconds, and the time left in this piece; the index
+  // rebuild is a full-table build with no row count, so it shows its
+  // elapsed time instead
+  const rebuildingLine = (st.ins_source ? `Installing ${st.ins_source} ${st.ins_index} of ${st.ins_of} · ` : "Rebuilding")
+    + "the entity indexes" + (st.rebuilding_seconds != null ? " · " + st.rebuilding_seconds + "s" : "");
+  const insLine = st.state === "running"
+    ? (st.ins_stage === "rebuilding"
+        ? rebuildingLine
+        : (st.ins_source && st.ins_index > 0)
+          ? (st.ins_stage === "clearing" ? `Clearing ${st.ins_source} ${st.ins_index} of ${st.ins_of}`
+                                         : `Installing ${st.ins_source} ${st.ins_index} of ${st.ins_of}`)
+            + (st.ins_stage === "clearing"
+                ? (st.ins_rows_done ? " · " + Math.round(st.ins_rows_done).toLocaleString() + " rows removed" : "")
+                : (st.ins_rows_total
+                    ? " · " + Math.round(st.ins_rows_done).toLocaleString() + " of " + st.ins_rows_total.toLocaleString() + " rows"
+                    : (st.ins_rows_done ? " · " + Math.round(st.ins_rows_done).toLocaleString() + " rows" : "")))
+            + (st.ins_rate ? " · " + Math.round(st.ins_rate).toLocaleString() + " rows/s" : "")
+            + (dmFmtEta(st.ins_eta) ? " · " + dmFmtEta(st.ins_eta) : "")
+          : "")
     : "";
   if (st.state === "running") {
     $("dm-stage").classList.remove("hidden");

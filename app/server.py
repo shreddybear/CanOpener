@@ -1366,6 +1366,9 @@ def create_app(db_path: str) -> Flask:
         "rows_total_all": 0, "rows_done_all": 0,
         "dl_index": 0, "dl_of": 0, "dl_source": None, "dl_rate": 0.0, "dl_eta": None,
         "ins_index": 0, "ins_of": 0, "ins_source": None, "ins_rate": 0.0, "ins_eta": None,
+        # live row counts inside the current piece (clearing = old rows
+        # removed so far; loading = piece rows in so far, of records+mentions)
+        "ins_rows_done": 0, "ins_rows_total": 0, "ins_stage": None,
         "last_progress_at": None, "last_progress_source": None,
     }
     _DATA_FORCE = {"force": False}
@@ -1403,16 +1406,22 @@ def create_app(db_path: str) -> Flask:
         with _DATA_LOCK:
             st = json.loads(json.dumps(_DATA))
             if st["state"] == "running" and st["last_progress_at"]:
-                # a single-transaction ingest (or a stalled transfer) can
-                # run a long time between reported events; past 60 s, say
-                # so instead of letting the bar look frozen
                 idle = time.time() - st["last_progress_at"]
-                if idle >= 60:
+                if st.get("ins_stage") == "rebuilding":
+                    # the install line already says what it is doing and the
+                    # UI shows how long — no "last update N s ago" for a step
+                    # that describes itself
+                    st["rebuilding_seconds"] = int(idle)
+                elif idle >= 60:
+                    # a stalled transfer (or anything that went quiet) runs a
+                    # long time between reported events; past 60 s, say so
+                    # instead of letting the bar look frozen
                     st["stalled"] = True
                     st["stall_seconds"] = int(idle)
                     st["stall_source"] = st["last_progress_source"]
             else:
                 st["stalled"] = False
+                st["rebuilding_seconds"] = None
             # the overall bar is half downloaded bytes + half loaded rows,
             # so a run with both stages running never looks idle
             if st.get("bytes_total_all") and st.get("rows_total_all"):
@@ -1431,8 +1440,35 @@ def create_app(db_path: str) -> Flask:
             bytes_total_all=0, bytes_done_all=0, rows_total_all=0, rows_done_all=0,
             dl_index=0, dl_of=n_jobs, dl_source=None, dl_rate=0.0, dl_eta=None,
             ins_index=0, ins_of=n_jobs, ins_source=None, ins_rate=0.0, ins_eta=None,
+            ins_rows_done=0, ins_rows_total=0, ins_stage=None,
             last_progress_at=time.time(), last_progress_source=None,
         )
+
+    def _piece_progress(sid: str):
+        # live progress for one piece's ingest: ingest_piece calls this after
+        # every wipe/load batch, so the install line carries real rows, a
+        # rate over the recent seconds, and the time left in this piece —
+        # instead of a per-piece average that only updates when the piece ends
+        state = {"t": time.time(), "b": 0}
+
+        def prog(stage, done, total):
+            now = time.time()
+            win_rate = max(0.0, (done - state["b"]) / max(now - state["t"], 0.25))
+            state["t"] = now
+            state["b"] = done
+            kw = dict(ins_rows_done=done, ins_rows_total=total or 0,
+                      ins_stage=stage, last_progress_at=now, last_progress_source=sid)
+            if stage in ("clearing", "loading") and win_rate > 0:
+                kw["ins_rate"] = win_rate
+                # time left over the piece's remaining rows; the clearing
+                # phase (old rows removed) has no known total
+                kw["ins_eta"] = ((total - done) / win_rate) if (stage == "loading" and total) else None
+            else:
+                kw["ins_rate"] = 0.0
+                kw["ins_eta"] = None
+            _data_set(**kw)
+
+        return prog
 
     def _data_install_log(line: str) -> None:
         # the packaged exe has no console: mirror every data-install step to
@@ -1564,40 +1600,33 @@ def create_app(db_path: str) -> Flask:
         def _install_worker() -> None:
             of = len(sids)
             rows_done = 0
-            rates: list[float] = []  # rows/s of the recent pieces
-            with _DATA_LOCK:
-                tot_rows = _DATA["rows_total_all"]
             n_done = 0
             while True:
                 item = q.get()
                 if item is None:
                     break
                 sid, raw, m = item
-                cur_rate = sum(rates) / len(rates) if rates else 0.0
+                iprog = _piece_progress(sid)
                 _data_set(index=n_done, source=sid, phase="ingesting",
                           ins_index=n_done + 1, ins_of=of, ins_source=sid,
-                          ins_rate=cur_rate,
-                          ins_eta=((max(0, tot_rows - rows_done) / cur_rate) if cur_rate > 0 else None),
+                          ins_rate=0.0, ins_eta=None,
+                          ins_rows_done=0, ins_rows_total=0, ins_stage=None,
                           rows_done_all=rows_done,
                           last_progress_at=time.time(), last_progress_source=sid,
                           message=f"Installing {sid} into the database…")
                 t0 = time.time()
                 try:
-                    n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=False, meta=m)
+                    n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=False, meta=m, progress=iprog)
                     bump_data_version()
                     dt = max(time.time() - t0, 0.25)
-                    rates.append(n / dt)
-                    if len(rates) > 5:
-                        rates.pop(0)
-                    cur_rate = sum(rates) / len(rates)
                     rows_done += n
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
                         recs = _DATA["records"] + n
                     _data_set(done=done, records=recs, index=n_done + 1,
                               rows_done_all=rows_done,
-                              ins_rate=cur_rate,
-                              ins_eta=((max(0, tot_rows - rows_done) / cur_rate) if cur_rate > 0 else None),
+                              ins_rate=0.0, ins_eta=None,
+                              ins_rows_done=0, ins_rows_total=0, ins_stage=None,
                               last_progress_at=time.time(), last_progress_source=sid,
                               message=f"{sid}: {n:,} records installed")
                     _data_install_log(f"{sid}: done — {n:,} records installed in {dt:.0f} s")
@@ -1607,7 +1636,9 @@ def create_app(db_path: str) -> Flask:
                         # on the queue, waiting for the download stage — don't
                         # keep showing the piece that just finished as if it
                         # were still being installed
-                        _data_set(ins_index=0, ins_source=None, ins_eta=None)
+                        _data_set(ins_index=0, ins_source=None, ins_eta=None,
+                                  ins_rows_done=0, ins_rows_total=0, ins_stage=None,
+                                  ins_rate=0.0)
                 except Exception as e:
                     err = f"{type(e).__name__}: {e}"
                     with _DATA_LOCK:
@@ -1765,7 +1796,11 @@ def create_app(db_path: str) -> Flask:
                 bad = [f["id"] for f in _DATA["failed"]]
             if bad:
                 raise RuntimeError(f"{', '.join(bad)} did not install cleanly")
+            _progress("Rebuilding the entity indexes…")
+            _data_set(ins_stage="rebuilding", ins_rows_done=0, ins_rows_total=0,
+                      ins_index=len(sids), ins_source=None, ins_rate=0.0, ins_eta=None)
             con.execute("CREATE INDEX IF NOT EXISTS idx_em_norm ON entity_mentions(entity_norm)")
+            _data_set(last_progress_at=time.time())
             con.execute("CREATE INDEX IF NOT EXISTS idx_em_record ON entity_mentions(record_id)")
             _data_install_log("reinstall: entity_mentions indexes rebuilt")
             # verified now, while every row in the file is a piece row: the
@@ -2130,16 +2165,19 @@ def create_app(db_path: str) -> Flask:
                                 if meta is not None
                                 else pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
                             )
+                            siprog = _piece_progress(sid)
                             _data_set(phase="ingesting", message=f"Installing {sid} into the database…",
                                       ins_index=i + 1, ins_of=n_kept, ins_source=sid,
-                                      ins_rate=0.0, ins_eta=None, rows_done_all=rows_done,
+                                      ins_rate=0.0, ins_eta=None,
+                                      ins_rows_done=0, ins_rows_total=0, ins_stage=None,
+                                      rows_done_all=rows_done,
                                       last_progress_at=time.time(), last_progress_source=sid)
                             _data_install_log(f"{sid}: piece ready — installing into the database")
-                            n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=True, meta=meta)
+                            n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=True, meta=meta, progress=siprog)
                             rows_done += n
                             _data_set(rows_done_all=rows_done,
-                                      ins_rate=(n / max(time.time() - t0, 0.25)),
-                                      ins_eta=None)
+                                      ins_rate=0.0, ins_eta=None,
+                                      ins_rows_done=0, ins_rows_total=0, ins_stage=None)
                         else:  # official
                             m = setup_mod.MANIFEST[sid]
 
@@ -2175,8 +2213,16 @@ def create_app(db_path: str) -> Flask:
                         _data_install_log(f"{sid}: FAILED after {time.time() - t0:.0f} s — {type(e).__name__}: {e}")
         finally:
             if batch:
-                # always restore, even if a source failed mid-run
+                # always restore, even if a source failed mid-run. The build
+                # is the last long step of the run — say so, so the line does
+                # not go quiet (the full-table build takes a minute or more)
+                _data_set(ins_stage="rebuilding", ins_rows_done=0, ins_rows_total=0,
+                          ins_index=len(jobs), ins_source=None, ins_rate=0.0, ins_eta=None,
+                          last_progress_at=time.time(), last_progress_source=None,
+                          message="Rebuilding the entity indexes…")
+                _data_install_log("batch prebuilt replace: rebuilding the entity indexes")
                 con.execute("CREATE INDEX IF NOT EXISTS idx_em_norm ON entity_mentions(entity_norm)")
+                _data_set(last_progress_at=time.time())
                 con.execute("CREATE INDEX IF NOT EXISTS idx_em_record ON entity_mentions(record_id)")
                 _data_install_log("batch prebuilt replace: entity_mentions indexes rebuilt")
             # flush the run so no large .wal is left behind — best effort,

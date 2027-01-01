@@ -154,9 +154,14 @@ def _piece_intact(raw: pathlib.Path) -> bool:
 # them row-by-row (cheap at that size)
 _INDEX_BULK_THRESHOLD = 100_000
 
+# the wipe and the load run in this many hash-partitioned batches, so the
+# caller can report live row counts during a single long piece instead of
+# one giant unobservable transaction step
+_INGEST_CHUNKS = 16
+
 
 def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bool = True,
-                 meta: dict | None = None) -> int:
+                 meta: dict | None = None, progress=None) -> int:
     """Atomically replace one source's data from an unpacked piece.
 
     Delete the source's existing records + mentions and load the piece's in a
@@ -168,11 +173,23 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bo
     once around the whole batch. The piece's sha256 is recorded on the source
     row so an unchanged piece is recognized and skipped on the next install.
     `meta` overrides the bundled manifest entry (record count, sha256) — pass
-    it when ingesting a piece from a newer data release. Returns the source's
+    it when ingesting a piece from a newer data release. `progress`, when
+    given, is called as progress(stage, done, total) after every batch of the
+    wipe and load (stage "clearing": old rows removed so far, total unknown;
+    "loading": piece rows in so far, total = the piece's records + mentions;
+    "rebuilding": the indexes rebuild is starting). Returns the source's
     record count after ingest.
     """
     meta = meta or PIECES[source_id]
-    drop_idx = manage_indexes and meta["records"] >= _INDEX_BULK_THRESHOLD
+    n_new = int(meta["records"])
+    n_new_mentions = int(meta.get("mentions") or 0)
+    load_total = n_new + n_new_mentions
+
+    def _report(stage: str, done: int, total: int | None) -> None:
+        if progress is not None:
+            progress(stage, done, total)
+
+    drop_idx = manage_indexes and n_new >= _INDEX_BULK_THRESHOLD
     # bound, not spliced: the path may carry quotes (user-chosen data dir)
     con.execute("ATTACH ? AS piece (READ_ONLY)", [str(raw_path)])
     try:
@@ -181,15 +198,57 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bo
             if drop_idx:
                 con.execute("DROP INDEX IF EXISTS idx_em_norm")
                 con.execute("DROP INDEX IF EXISTS idx_em_record")
+            # the old rows, listed once: every wipe batch joins a slice of
+            # this, so the records table is scanned a single time
+            con.execute("DROP TABLE IF EXISTS _wipe")
             con.execute(
-                "DELETE FROM entity_mentions em USING "
-                "(SELECT record_id FROM records WHERE source_id = ?) x "
-                "WHERE em.record_id = x.record_id",
+                "CREATE TEMP TABLE _wipe AS "
+                "SELECT record_id, row_number() OVER () AS rn "
+                "FROM records WHERE source_id = ?",
                 [source_id],
             )
-            con.execute("DELETE FROM records WHERE source_id = ?", [source_id])
-            con.execute("INSERT INTO records SELECT * FROM piece.records")
-            con.execute("INSERT INTO entity_mentions SELECT * FROM piece.entity_mentions")
+            cleared = 0
+            row = con.execute(
+                "SELECT COUNT(*), MIN(rn), MAX(rn) FROM _wipe"
+            ).fetchone()
+            if row[0] > 0:
+                span = max(1, (row[2] - row[1] + 1) // _INGEST_CHUNKS)
+                for k in range(_INGEST_CHUNKS):
+                    lo = row[1] + k * span
+                    hi = row[2] if k == _INGEST_CHUNKS - 1 else lo + span - 1
+                    cleared += con.execute(
+                        "DELETE FROM entity_mentions em USING "
+                        "(SELECT record_id FROM _wipe WHERE rn BETWEEN ? AND ?) d "
+                        "WHERE em.record_id = d.record_id",
+                        [lo, hi],
+                    ).rowcount or 0
+                    _report("clearing", cleared, None)
+                for k in range(_INGEST_CHUNKS):
+                    lo = row[1] + k * span
+                    hi = row[2] if k == _INGEST_CHUNKS - 1 else lo + span - 1
+                    cleared += con.execute(
+                        "DELETE FROM records USING "
+                        "(SELECT record_id FROM _wipe WHERE rn BETWEEN ? AND ?) d "
+                        "WHERE records.record_id = d.record_id",
+                        [lo, hi],
+                    ).rowcount or 0
+                    _report("clearing", cleared, None)
+            con.execute("DROP TABLE IF EXISTS _wipe")
+            loaded = 0
+            for k in range(_INGEST_CHUNKS):
+                loaded += con.execute(
+                    "INSERT INTO records SELECT * FROM piece.records "
+                    "WHERE mod(hash(record_id), ?) = ?",
+                    [_INGEST_CHUNKS, k],
+                ).rowcount or 0
+                _report("loading", loaded, load_total)
+            for k in range(_INGEST_CHUNKS):
+                loaded += con.execute(
+                    "INSERT INTO entity_mentions SELECT * FROM piece.entity_mentions "
+                    "WHERE mod(hash(record_id), ?) = ?",
+                    [_INGEST_CHUNKS, k],
+                ).rowcount or 0
+                _report("loading", loaded, load_total)
             con.execute(
                 """
                 INSERT INTO sources (source_id, display_name, source_class, live_url, mirror_url,
@@ -213,8 +272,13 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bo
             con.execute("UPDATE sources SET piece_sha256 = ? WHERE source_id = ?",
                         [meta["sha256"], source_id])
             if drop_idx:
-                # rebuild after the inserts: a bulk build, no per-row maintenance
+                # rebuild after the inserts: a bulk build, no per-row
+                # maintenance. Each build gets its own progress beat — a
+                # full-table index build over tens of millions of mentions
+                # runs for a minute or more and must not look frozen
+                _report("rebuilding", load_total, load_total)
                 con.execute("CREATE INDEX IF NOT EXISTS idx_em_norm ON entity_mentions(entity_norm)")
+                _report("rebuilding", load_total, load_total)
                 con.execute("CREATE INDEX IF NOT EXISTS idx_em_record ON entity_mentions(record_id)")
             con.execute("COMMIT")
         except Exception:
