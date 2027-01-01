@@ -284,6 +284,12 @@ def _db_in_use(exc: BaseException) -> bool:
     )
 
 
+class _InstanceBusy(Exception):
+    """Another CanOpener process still holds (or is still releasing) the
+    database. This is not a failure — the first instance is running or
+    closing — so the launcher says so and exits quietly."""
+
+
 def _create_server_app(db_path: str):
     """create_app, with an actionable message when another instance holds the DB.
 
@@ -294,7 +300,7 @@ def _create_server_app(db_path: str):
         return create_app(db_path)
     except Exception as e:
         if _db_in_use(e):
-            raise RuntimeError(
+            raise _InstanceBusy(
                 "another CanOpener instance has the database open - the app window (or an "
                 "earlier --server run) is probably still running. Close CanOpener and try "
                 "again; if a CanOpener server is already running, just use its URL "
@@ -576,40 +582,109 @@ class _ReportBridge:
             pass
 
 
+_OPENING_HTML = (
+    "<!doctype html><html><head><meta charset='utf-8'>"
+    "<style>"
+    "body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;"
+    "background:#101722;color:#dde6f1;font-family:system-ui,'Segoe UI',sans-serif;}"
+    ".box{text-align:center;padding:24px;}"
+    ".title{font-size:18px;font-weight:600;}"
+    ".sub{margin-top:12px;font-size:13px;color:#97a4b8;}"
+    "</style></head><body><div class='box'>"
+    "<div class='title'>Opening your data…</div>"
+    "<div class='sub'>this can take a minute on a first run</div>"
+    "</div></body></html>"
+)
+
+
+def _opening_page_url() -> str:
+    # a data: URL, so the opening page needs no server (the database — and
+    # the server that would serve a page — is still being opened)
+    import urllib.parse
+
+    return "data:text/html," + urllib.parse.quote(_OPENING_HTML)
+
+
+def _window_opener(db_path: str, port: int, window) -> None:
+    # the database opens on this background thread while the "Opening your
+    # data…" window is on screen; when the server answers, the window loads
+    # the real app. (webview.start() must run on the main thread — it is the
+    # GUI loop — so the slow open cannot happen before it.)
+    import time
+    import traceback
+
+    try:
+        _first_run_notice(db_path, native=True)
+        app = _create_server_app(db_path)
+    except _InstanceBusy as e:
+        # a second launch while the first is running or closing: say so and
+        # go away quietly — this is not a failure
+        _say_native(
+            "CanOpener",
+            "CanOpener is still running or closing.\n\nWait a moment, then start it again.",
+        )
+        print(f"second launch refused: {e}", flush=True)
+        try:
+            window.destroy()
+        except Exception:
+            pass
+        return
+    except Exception as e:
+        tb = traceback.format_exc()
+        try:
+            (ROOT / "canopener-error.log").write_text(tb, encoding="utf-8")
+        except OSError:
+            pass
+        _say_native(
+            "CanOpener",
+            f"CanOpener could not open your data.\n\n{str(e)[:300]}\n\nDetails: {ROOT / 'canopener-error.log'}",
+        )
+        try:
+            window.destroy()
+        except Exception:
+            pass
+        return
+    servers: list = []
+    register_shutdown_hooks(servers)
+    import threading
+
+    threading.Thread(
+        target=lambda: _serve(app, "127.0.0.1", port, servers),
+        daemon=True,
+    ).start()
+    for _ in range(50):
+        if _port_open(port):
+            break
+        time.sleep(0.2)
+    window.load_url(f"http://127.0.0.1:{port}")
+
+
 def run_window(db_path: str, port: int) -> None:
     import os
     import threading
-    import time
 
     _preload_minizip()
     _ensure_webview2(db_path)
     import webview
 
     reusing = _port_open(port)
-    if not reusing:
-        _first_run_notice(db_path, native=True)
-        app = _create_server_app(db_path)
-        servers: list = []
-        register_shutdown_hooks(servers)
-        t = threading.Thread(
-            target=lambda: _serve(app, "127.0.0.1", port, servers),
-            daemon=True,
-        )
-        t.start()
-        for _ in range(50):
-            if _port_open(port):
-                break
-            time.sleep(0.2)
     # the WinForms backend does System.Drawing.Icon(path), which rejects PNGs
     icon = ROOT / "app" / "static" / "img" / ("logo.ico" if os.name == "nt" else "logo-256.png")
     report_bridge = _ReportBridge()
-    window = webview.create_window(
-        "CanOpener",
-        f"http://127.0.0.1:{port}",
-        width=1500,
-        height=950,
-        js_api=report_bridge,
-    )
+    if reusing:
+        # an earlier run already serves: the data is open, straight to the app
+        url = f"http://127.0.0.1:{port}"
+        window = webview.create_window("CanOpener", url, width=1500, height=950, js_api=report_bridge)
+    else:
+        # the window appears first, with a small "Opening your data…" page;
+        # the database (and a first-run migration) can take a while, and
+        # without this a slow open looks dead
+        window = webview.create_window("CanOpener", _opening_page_url(), width=1500, height=950, js_api=report_bridge)
+        threading.Thread(
+            target=_window_opener,
+            args=(db_path, port, window),
+            daemon=True,
+        ).start()
     report_bridge._window = window
     # the web UI's Stop button stops the server; the window itself has to be
     # destroyed from the Python side — JS window.close() cannot close a
@@ -698,6 +773,18 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except _InstanceBusy as e:
+        # a second launch while the first is running or closing — say so and
+        # wait, instead of an error trace (window mode handles this in
+        # _window_opener, once its opening window is on screen)
+        import sys
+
+        _say_native(
+            "CanOpener",
+            "CanOpener is still running or closing.\n\nWait a moment, then start it again.",
+        )
+        print(f"second launch refused: {e}", flush=True)
+        sys.exit(0)
     except Exception:
         import sys
         import traceback

@@ -160,22 +160,31 @@ async function doStop() {
     $("stop-yes").addEventListener("click", () => { closeModal(); resolve(true); });
   });
   if (!ok) return;
+  // say what is happening while it takes: the server closes the database
+  // (flushing everything to disk) before it answers — in the desktop
+  // window that screen stays on until the window is destroyed, so it is
+  // the last thing the user sees
+  clog(inWindow ? "saving your data — closing the app" : "saving your data — stopping CanOpener", "ok");
+  document.body.innerHTML =
+    "<div style='font-family: system-ui, sans-serif; display: flex; height: 100vh; align-items: center; justify-content: center; background: #101722; color: #dde6f1;'>" +
+    "<div style='text-align: center;'><div style='font-size: 16px; font-weight: 600;'>Saving your data…</div>" +
+    "<div style='margin-top: 12px; font-size: 13px; color: #97a4b8;'>this only takes a moment</div></div></div>";
+  const farewell =
+    "<div style='font-family: system-ui, sans-serif; display: flex; height: 100vh; align-items: center; justify-content: center; background: #101722; color: #dde6f1;'>" +
+    "<div style='font-size: 15px;'>CanOpener has stopped. You can close this tab.</div></div>";
   try {
     await api("/api/shutdown", { method: "POST", body: { mode: inWindow ? "window" : "browser" } });
-    clog(inWindow ? "CanOpener stopped — closing the app" : "CanOpener stopped", "ok");
+    if (!inWindow) document.body.innerHTML = farewell;
+    // desktop window: the server destroys it once the database has closed —
+    // nothing left to show in between
   } catch (e) {
-    // the server stops itself, which can cut this very request short — in
-    // the desktop window the app is closing either way, so proceed
-    clog("stop request ended: " + e.message + (inWindow ? " (proceeding — the app is closing)" : ""), inWindow ? "ok" : "err");
-    if (!inWindow) { toast("Stop failed: " + e.message); return; }
+    // the server stops itself, which can cut this very request short — the
+    // database is saved either way, so a cut request still means "stopped"
+    clog("stop request ended: " + e.message, "ok");
+    if (!inWindow) document.body.innerHTML = farewell;
   }
   setTimeout(() => {
-    if (inWindow) {
-      window.close();  // desktop window: the process exits, nothing shown
-    } else {
-      document.body.innerHTML =
-        "<p style='font-family: system-ui, sans-serif; padding: 3em;'>CanOpener has stopped. You can close this tab.</p>";
-    }
+    if (inWindow) window.close();  // fallback: the window should be gone already
   }, 400);
 }
 $("btn-stop").addEventListener("click", doStop);
