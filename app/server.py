@@ -1419,6 +1419,128 @@ def create_app(db_path: str) -> Flask:
         row = _one(con, "SELECT piece_sha256 FROM sources WHERE source_id = ?", [sid])
         return bool(row and row["piece_sha256"] == meta["sha256"] and n_have == meta["records"])
 
+    def _prebuilt_pipeline(sids: list[str], pieces_cache: pathlib.Path, con,
+                           update: dict | None) -> None:
+        # The install as two stages at once: one download worker fetches
+        # pieces in order (sha256 verified, decompressed) and stays at most
+        # two pieces ahead; one install worker loads the verified pieces one
+        # at a time on the job connection. A failed download retries that
+        # piece and records the failure without blocking the install stage.
+        import queue as _queue
+        import shutil as _shutil
+
+        q: _queue.Queue = _queue.Queue(maxsize=2)
+        db_dir = pathlib.Path(db_path)
+
+        def _download_worker() -> None:
+            for sid in sids:
+                url, meta = _piece_source(sid, update)
+                m = meta or pieces_mod.PIECES[sid]
+                # free disk before each download: the compressed piece, the
+                # unpacked database, and the main database's growth, with
+                # margin — the pieces and the database share this filesystem
+                need = m["size"] * 3 + 2 * (1 << 30)
+                try:
+                    free = _shutil.disk_usage(db_dir).free
+                except OSError as e:
+                    free = -1
+                    _data_install_log(f"{sid}: could not check free disk space ({e})")
+                if free < 0 or free < need:
+                    why = f"not enough free disk space ({free / 2**30:.1f} GB free, ~{need / 2**30:.1f} GB needed)"
+                    with _DATA_LOCK:
+                        failed = _DATA["failed"] + [{"id": sid, "error": why}]
+                    _data_set(failed=failed, message=f"{sid}: skipped — {why}")
+                    _data_install_log(f"{sid}: {why} — not downloading")
+                    continue
+                t0 = time.time()
+                _last = {"t": 0.0}
+
+                def prog(done, total, msg, _sid=sid):
+                    _data_set(bytes_done=done, bytes_total=total, phase="downloading",
+                              message=f"Downloading {_sid} — {msg}")
+                    now = time.time()
+                    # one console/log line per second of transfer: bytes, not %
+                    if now - _last["t"] >= 1.0 or done >= total:
+                        _last["t"] = now
+                        rate = done / max(now - t0, 0.25)
+                        _data_install_log(
+                            f"{_sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
+                            f" @ {rate / 2**20:.1f} MB/s"
+                        )
+
+                raw = None
+                last_err: Exception | None = None
+                # the inner _download already retries a flaky transfer 3x
+                # with backoff; this outer retry re-runs the whole piece
+                # (re-hash, re-fetch) once more before giving up on it
+                for attempt in (1, 2):
+                    try:
+                        raw = pieces_mod.fetch_piece_meta(sid, url, m, pieces_cache / sid, progress=prog)
+                        last_err = None
+                        break
+                    except Exception as e:
+                        last_err = e
+                        _data_install_log(f"{sid}: download attempt {attempt} failed — {type(e).__name__}: {e}")
+                        if attempt < 2:
+                            time.sleep(2.0 * attempt)
+                if raw is None:
+                    err = f"{type(last_err).__name__}: {last_err}"
+                    with _DATA_LOCK:
+                        failed = _DATA["failed"] + [{"id": sid, "error": err}]
+                    _data_set(failed=failed, message=f"{sid} failed to download — continuing with the rest")
+                    _data_install_log(f"{sid}: FAILED download after {time.time() - t0:.0f} s — {err}")
+                    continue
+                _data_install_log(f"{sid}: piece ready in {time.time() - t0:.0f} s — queued for install")
+                q.put((sid, raw, m))
+            q.put(None)  # sentinel: every download attempt is finished
+
+        def _install_worker() -> None:
+            n_done = 0
+            while True:
+                item = q.get()
+                if item is None:
+                    break
+                sid, raw, m = item
+                _data_set(index=n_done, source=sid, phase="ingesting",
+                          message=f"Installing {sid} into the database…")
+                t0 = time.time()
+                try:
+                    n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=False, meta=m)
+                    bump_data_version()
+                    with _DATA_LOCK:
+                        done = _DATA["done"] + [{"id": sid, "records": n}]
+                        recs = _DATA["records"] + n
+                    _data_set(done=done, records=recs, index=n_done + 1,
+                              message=f"{sid}: {n:,} records installed")
+                    _data_install_log(f"{sid}: done — {n:,} records installed in {time.time() - t0:.0f} s")
+                    n_done += 1
+                except Exception as e:
+                    err = f"{type(e).__name__}: {e}"
+                    with _DATA_LOCK:
+                        failed = _DATA["failed"] + [{"id": sid, "error": err}]
+                    _data_set(failed=failed, message=f"{sid} failed to install — continuing with the rest")
+                    _data_install_log(f"{sid}: FAILED install after {time.time() - t0:.0f} s — {err}")
+
+        dl = threading.Thread(target=_download_worker, daemon=True)
+        ins = threading.Thread(target=_install_worker, daemon=True)
+        dl.start()
+        ins.start()
+        ins.join()  # the install stage is done once the sentinel is consumed
+        dl.join()   # the download stage blocks on a full queue until then
+        _data_set(index=len(sids), source=None, message="All pieces installed")
+
+    def _piece_source(sid: str, update: dict | None) -> tuple[str, dict | None]:
+        # (url, manifest entry) for a prebuilt source — the bundled release's
+        # piece, or the newer data release's when an update run is in flight
+        if update and sid in update["manifest"]:
+            meta = update["manifest"][sid]
+            url = (
+                f"https://github.com/{pieces_mod.REPO}/releases/download/"
+                f"{update['tag']}/{meta['file']}"
+            )
+            return url, meta
+        return pieces_mod.piece_url(sid), None
+
     def _data_job(jobs: list[tuple[str, str]], update: dict | None = None) -> None:
         # update = {"tag": <newer data release>, "manifest": {sid: meta}} —
         # set when the run installs the newer pieces a data release offers
@@ -1435,93 +1557,93 @@ def create_app(db_path: str) -> Flask:
             con.execute("DROP INDEX IF EXISTS idx_em_norm")
             con.execute("DROP INDEX IF EXISTS idx_em_record")
             _data_install_log("batch prebuilt replace: entity_mentions indexes dropped for the run")
+        # don't re-download what is already installed: an unchanged piece
+        # (same sha256, same count) needs no wipe-and-redo at all, and
+        # neither does data installed via this method. Decided up front so
+        # the pipeline never queues a piece that would be skipped.
+        kept: list[tuple[str, str]] = []
+        for sid, mode in jobs:
+            row = con.execute("SELECT install_method FROM sources WHERE source_id = ?", [sid]).fetchone()
+            n_have = con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [sid]).fetchone()[0]
+            if (not _DATA_FORCE["force"]) and mode == "prebuilt" and n_have > 0 and _prebuilt_unchanged(con, sid, n_have):
+                with _DATA_LOCK:
+                    skipped = _DATA["skipped"] + [{"id": sid, "reason": "unchanged — the installed piece is the current one"}]
+                _data_set(skipped=skipped, message=f"{sid}: unchanged since install — skipped")
+                _data_install_log(f"{sid}: piece unchanged since install ({n_have:,} records) — skipped, no download")
+                continue
+            if (not _DATA_FORCE["force"]) and n_have > 0 and row and row[0] == mode:
+                with _DATA_LOCK:
+                    skipped = _DATA["skipped"] + [{"id": sid, "reason": f"already installed via {mode}"}]
+                _data_set(skipped=skipped, message=f"{sid}: already installed — skipped")
+                _data_install_log(f"{sid}: already installed via {mode} ({n_have:,} records) — skipped, no download")
+                continue
+            kept.append((sid, mode))
+        if not kept:
+            _data_install_log("nothing to do — every source is already installed")
         try:
-            for i, (sid, mode) in enumerate(jobs):
-                # don't re-download what is already installed: an unchanged
-                # piece (same sha256, same count) needs no wipe-and-redo at
-                # all, and neither does data installed via this method
-                row = con.execute("SELECT install_method FROM sources WHERE source_id = ?", [sid]).fetchone()
-                n_have = con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [sid]).fetchone()[0]
-                if (not _DATA_FORCE["force"]) and mode == "prebuilt" and n_have > 0 and _prebuilt_unchanged(con, sid, n_have):
-                    with _DATA_LOCK:
-                        skipped = _DATA["skipped"] + [{"id": sid, "reason": "unchanged — the installed piece is the current one"}]
-                    _data_set(skipped=skipped, message=f"{sid}: unchanged since install — skipped")
-                    _data_install_log(f"{sid}: piece unchanged since install ({n_have:,} records) — skipped, no download")
-                    continue
-                if (not _DATA_FORCE["force"]) and n_have > 0 and row and row[0] == mode:
-                    with _DATA_LOCK:
-                        skipped = _DATA["skipped"] + [{"id": sid, "reason": f"already installed via {mode}"}]
-                    _data_set(skipped=skipped, message=f"{sid}: already installed — skipped")
-                    _data_install_log(f"{sid}: already installed via {mode} ({n_have:,} records) — skipped, no download")
-                    continue
-                _data_set(index=i, source=sid, phase="starting", bytes_done=0, bytes_total=0,
-                          message=f"Starting {sid}…")
-                t0 = time.time()
-                _last = {"t": 0.0}
-                try:
-                    if mode == "prebuilt":
-                        if update and sid in update["manifest"]:
-                            # the newer data release's piece, not the bundled one
-                            meta = update["manifest"][sid]
-                            url = (
-                                f"https://github.com/{pieces_mod.REPO}/releases/download/"
-                                f"{update['tag']}/{meta['file']}"
+            if batch and kept:
+                _prebuilt_pipeline([sid for sid, _ in kept], pieces_cache, con, update)
+            else:
+                for i, (sid, mode) in enumerate(kept):
+                    _data_set(index=i, source=sid, phase="starting", bytes_done=0, bytes_total=0,
+                              message=f"Starting {sid}…")
+                    t0 = time.time()
+                    _last = {"t": 0.0}
+                    try:
+                        if mode == "prebuilt":
+                            url, meta = _piece_source(sid, update)
+
+                            def prog(done, total, msg):
+                                _data_set(bytes_done=done, bytes_total=total, phase="downloading", message=msg)
+                                now = time.time()
+                                # one console/log line per second of transfer: bytes, not %
+                                if now - _last["t"] >= 1.0 or done >= total:
+                                    _last["t"] = now
+                                    rate = done / max(now - t0, 0.25)
+                                    _data_install_log(
+                                        f"{sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
+                                        f" @ {rate / 2**20:.1f} MB/s"
+                                    )
+
+                            _data_install_log(f"{sid}: piece url {url}")
+                            raw = (
+                                pieces_mod.fetch_piece_meta(sid, url, meta, pieces_cache / sid, progress=prog)
+                                if meta is not None
+                                else pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
                             )
-                        else:
-                            meta = None
-                            url = pieces_mod.piece_url(sid)
+                            _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
+                            _data_install_log(f"{sid}: piece ready — installing into the database")
+                            n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=True, meta=meta)
+                        else:  # official
+                            m = setup_mod.MANIFEST[sid]
 
-                        def prog(done, total, msg):
-                            _data_set(bytes_done=done, bytes_total=total, phase="downloading", message=msg)
-                            now = time.time()
-                            # one console/log line per second of transfer: bytes, not %
-                            if now - _last["t"] >= 1.0 or done >= total:
-                                _last["t"] = now
-                                rate = done / max(now - t0, 0.25)
-                                _data_install_log(
-                                    f"{sid}: {msg} — {done / 2**20:.1f} MB / {total / 2**20:.1f} MB"
-                                    f" @ {rate / 2**20:.1f} MB/s"
-                                )
+                            def fprint(msg):
+                                _data_set(phase="fetching", message=str(msg))
+                                _data_install_log(f"{sid}: {msg}")
 
-                        _data_install_log(f"{sid}: piece url {url}")
-                        raw = (
-                            pieces_mod.fetch_piece_meta(sid, url, meta, pieces_cache / sid, progress=prog)
-                            if meta is not None
-                            else pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
-                        )
-                        _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
-                        _data_install_log(f"{sid}: piece ready — installing into the database")
-                        n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=not batch, meta=meta)
-                    else:  # official
-                        m = setup_mod.MANIFEST[sid]
-
-                        def fprint(msg):
-                            _data_set(phase="fetching", message=str(msg))
-                            _data_install_log(f"{sid}: {msg}")
-
-                        dest = m["fetch"](official_cache / sid, print=fprint)
-                        _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
-                        connector = registry.REGISTRY[sid](str(dest))
-                        n = connector.ingest(con)["records_ingested"]
-                        # connector.ingest already synced this source's
-                        # norms into entity_norms — no full re-scan
-                        con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
-                        try:
-                            con.execute("CHECKPOINT")  # prebuilt ingests flush their own
-                        except duckdb.TransactionException:
-                            _data_install_log(f"{sid}: checkpoint deferred (another write in progress)")
-                    bump_data_version()
-                    with _DATA_LOCK:
-                        done = _DATA["done"] + [{"id": sid, "records": n}]
-                        recs = _DATA["records"] + n
-                    dt = time.time() - t0
-                    _data_set(done=done, records=recs, message=f"{sid}: {n:,} records installed")
-                    _data_install_log(f"{sid}: done — {n:,} records installed in {dt:.0f} s")
-                except Exception as e:
-                    with _DATA_LOCK:
-                        failed = _DATA["failed"] + [{"id": sid, "error": f"{type(e).__name__}: {e}"}]
-                    _data_set(failed=failed, message=f"{sid} failed — continuing with the rest")
-                    _data_install_log(f"{sid}: FAILED after {time.time() - t0:.0f} s — {type(e).__name__}: {e}")
+                            dest = m["fetch"](official_cache / sid, print=fprint)
+                            _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
+                            connector = registry.REGISTRY[sid](str(dest))
+                            n = connector.ingest(con)["records_ingested"]
+                            # connector.ingest already synced this source's
+                            # norms into entity_norms — no full re-scan
+                            con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
+                            try:
+                                con.execute("CHECKPOINT")  # prebuilt ingests flush their own
+                            except duckdb.TransactionException:
+                                _data_install_log(f"{sid}: checkpoint deferred (another write in progress)")
+                        bump_data_version()
+                        with _DATA_LOCK:
+                            done = _DATA["done"] + [{"id": sid, "records": n}]
+                            recs = _DATA["records"] + n
+                        dt = time.time() - t0
+                        _data_set(done=done, records=recs, message=f"{sid}: {n:,} records installed")
+                        _data_install_log(f"{sid}: done — {n:,} records installed in {dt:.0f} s")
+                    except Exception as e:
+                        with _DATA_LOCK:
+                            failed = _DATA["failed"] + [{"id": sid, "error": f"{type(e).__name__}: {e}"}]
+                        _data_set(failed=failed, message=f"{sid} failed — continuing with the rest")
+                        _data_install_log(f"{sid}: FAILED after {time.time() - t0:.0f} s — {type(e).__name__}: {e}")
         finally:
             if batch:
                 # always restore, even if a source failed mid-run
