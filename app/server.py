@@ -1526,6 +1526,20 @@ def create_app(db_path: str) -> Flask:
         import queue as _queue
         import shutil as _shutil
 
+        # smallest piece first: the small ones are downloaded (and installed)
+        # within seconds while the big ones are still transferring, so the
+        # install stage starts at once instead of waiting for the first
+        # piece — which in source order is often the largest. Each piece is
+        # an independent source, so the order changes nothing about the
+        # result: per-source wipe/load, the batch-wide index drop/rebuild,
+        # and the entity_norms merge are all order-independent.
+        def _size_of(sid: str) -> int:
+            meta = pieces_mod.PIECES.get(sid) or {}
+            if update and sid in update["manifest"]:
+                meta = update["manifest"][sid]
+            return int(meta.get("size") or 0)
+
+        sids = sorted(sids, key=_size_of)
         q: _queue.Queue = _queue.Queue(maxsize=2)
         db_dir = pathlib.Path(db_path)
 
