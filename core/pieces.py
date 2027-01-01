@@ -79,7 +79,17 @@ def fetch_piece(source_id: str, cache_dir: pathlib.Path, progress=None) -> pathl
     Returns the path to the unpacked .duckdb. `progress(done, total, message)`
     is called through the download.
     """
-    meta = PIECES[source_id]
+    return fetch_piece_meta(source_id, piece_url(source_id), PIECES[source_id], cache_dir, progress)
+
+
+def fetch_piece_meta(source_id: str, url: str, meta: dict, cache_dir: pathlib.Path,
+                     progress=None) -> pathlib.Path:
+    """Download (or reuse a cached) piece from an explicit URL, verify the
+    explicit sha256, and decompress it. Same contract as fetch_piece, but the
+    file name, size and checksum come from `meta` instead of the bundled
+    manifest — that is how a data-release update pulls a source's newer piece
+    from the newer release. `meta` needs "file", "size" and "sha256".
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
     zst = cache_dir / meta["file"]
     h = hashlib.sha256()
@@ -95,7 +105,7 @@ def fetch_piece(source_id: str, cache_dir: pathlib.Path, progress=None) -> pathl
     else:
         if zst.exists():
             zst.unlink()
-        _download(piece_url(source_id), zst, h, meta["size"], progress)
+        _download(url, zst, h, meta["size"], progress)
     if h.hexdigest() != meta["sha256"]:
         zst.unlink(missing_ok=True)
         raise RuntimeError(f"checksum mismatch for {source_id}: piece is not intact")
@@ -145,7 +155,8 @@ def _piece_intact(raw: pathlib.Path) -> bool:
 _INDEX_BULK_THRESHOLD = 100_000
 
 
-def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bool = True) -> int:
+def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bool = True,
+                 meta: dict | None = None) -> int:
     """Atomically replace one source's data from an unpacked piece.
 
     Delete the source's existing records + mentions and load the piece's in a
@@ -156,9 +167,11 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bo
     multi-source runs pass manage_indexes=False and handle the drop/rebuild
     once around the whole batch. The piece's sha256 is recorded on the source
     row so an unchanged piece is recognized and skipped on the next install.
-    Returns the source's record count after ingest.
+    `meta` overrides the bundled manifest entry (record count, sha256) — pass
+    it when ingesting a piece from a newer data release. Returns the source's
+    record count after ingest.
     """
-    meta = PIECES[source_id]
+    meta = meta or PIECES[source_id]
     drop_idx = manage_indexes and meta["records"] >= _INDEX_BULK_THRESHOLD
     # bound, not spliced: the path may carry quotes (user-chosen data dir)
     con.execute("ATTACH ? AS piece (READ_ONLY)", [str(raw_path)])

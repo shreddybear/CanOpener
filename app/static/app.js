@@ -1259,6 +1259,7 @@ async function showData() {
   dmWire();
   dmRender();
   $("onboard").classList.remove("hidden");
+  await updFetch(); // the update block + the app banner
   // Re-attach to an install that is already running (the page was reloaded
   // mid-download): the job lives on the server, so resume the progress UI.
   try {
@@ -1283,6 +1284,13 @@ function dmWire() {
   $("dm-start").addEventListener("click", dmStart);
   $("dm-later").addEventListener("click", dmSkip);
   $("dm-keep").addEventListener("click", dmKeep);
+  $("dm-check-updates").addEventListener("click", dmCheckUpdates);
+  $("dm-upd-startup").addEventListener("change", async (e) => {
+    try {
+      await api("/api/updates/setting", { method: "POST", body: { check_at_startup: e.target.checked } });
+      clog("check for updates at startup: " + (e.target.checked ? "on" : "off"), "info");
+    } catch (err) { toast(err.message, "err"); e.target.checked = !e.target.checked; }
+  });
   const bd = $("btn-data");
   if (bd) bd.addEventListener("click", () => showData().catch((e) => toast(e.message)));
 }
@@ -1337,13 +1345,14 @@ function dmRender() {
       const m = DM_MODE[s.id];
       const note = s.note + (s.live ? "" : " · no live portal");
       const localBit = s.local_records ? ` <span class="dm-local">· ${s.local_records.toLocaleString()} local</span>` : "";
+      const updBit = s.update ? ` <span class="dm-upd-src" title="A newer data release has a fresh piece for this source — the update block above the table offers it">Update available (${esc(s.update.new_tag)})</span>` : "";
       const chip = (mm, label, extra) => {
         const have = dmHasData(s, mm);
         return `<button data-s="${s.id}" data-m="${mm}" class="${m === mm ? "on" : ""}${have ? " have" : ""}" ${extra || ""}>${have ? "✓ " : ""}${label}</button>`;
       };
       return `<tr>
         <td><span class="dm-dot" style="background:${DM_COLOR[s.id] || "#a5b4c4"}"></span><b>${esc(s.name)}</b>
-          <div class="dm-note">${esc(note)}${localBit}</div></td>
+          <div class="dm-note">${esc(note)}${localBit}${updBit}</div></td>
         <td><span class="dm-seg">
           ${chip("prebuilt", "Prebuilt")}
           ${chip("official", "Official", s.official ? "" : "disabled title='no official bulk fetch for this source'")}
@@ -1496,6 +1505,104 @@ async function dmPollProgress() {
   }
 }
 
+/* ---------- update check ---------- */
+let UPD = null;
+
+function updFormatTime(iso) {
+  if (!iso) return "";
+  try { return new Date(iso).toLocaleString(); } catch (e) { return iso; }
+}
+
+function updRenderBanner() {
+  const b = $("upd-banner");
+  if (UPD && UPD.app_update && UPD.latest_app_tag && UPD.app_release_url) {
+    $("upd-banner-text").textContent = `A newer app release is published (CanOpener ${UPD.latest_app_tag}).`;
+    $("upd-banner-link").href = UPD.app_release_url;
+    b.classList.remove("hidden");
+  } else {
+    b.classList.add("hidden");
+  }
+}
+
+function updRenderData() {
+  const el = $("dm-upd-body");
+  const last = $("dm-upd-last");
+  if (!el) return;
+  if (!UPD) { if (last) last.textContent = ""; el.innerHTML = ""; return; }
+  if (last) last.textContent = UPD.checked_at ? "Last checked " + updFormatTime(UPD.checked_at) : "Never checked";
+  const bits = [];
+  if (UPD.checking) {
+    bits.push('<span class="dim">Checking for updates — one request to GitHub…</span>');
+  } else if (!UPD.online) {
+    bits.push('<span class="dim">Could not reach GitHub — the app keeps using the data set bundled with it.</span>');
+  } else {
+    if (UPD.data_update && (UPD.updates || []).length) {
+      const n = UPD.updates.length;
+      const tag = UPD.updates[0].new_tag;
+      bits.push(`<div class="dm-upd-row"><b>Update available (${esc(tag)})</b> — ${n} prebuilt piece${n > 1 ? "s have" : " has"} changed.</div>`);
+      bits.push(`<div class="dm-upd-row"><button class="primary" id="dm-upd-apply">Update prebuilt (${n})</button> <span class="dim">downloads only the changed pieces; everything else stays as it is</span></div>`);
+    } else if (!UPD.app_update) {
+      bits.push('<span class="dim">You\'re up to date.</span>');
+    }
+  }
+  el.innerHTML = bits.join("");
+  const btn = $("dm-upd-apply");
+  if (btn) btn.addEventListener("click", dmUpdatesApply);
+}
+
+async function updFetch() {
+  try { UPD = await api("/api/updates"); } catch (e) { UPD = null; }
+  updRenderBanner();
+  if (!$("onboard").classList.contains("hidden")) {
+    // reflect the server-side setting on the checkbox
+    try {
+      const s = await api("/api/updates/setting");
+      const cb = $("dm-upd-startup");
+      if (cb && document.activeElement !== cb) cb.checked = !!s.check_at_startup;
+    } catch (e) {}
+    updRenderData();
+  }
+  return UPD;
+}
+
+async function dmCheckUpdates() {
+  const btn = $("dm-check-updates");
+  if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+  try { await api("/api/updates/check", { method: "POST", body: {} }); }
+  catch (e) { toast(e.message, "err"); }
+  // the check runs in the background: one GitHub request, then a manifest
+  // fetch when a newer data release exists — poll until it lands
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    await updFetch();
+    if (UPD && !UPD.checking) break;
+  }
+  if (btn) { btn.disabled = false; btn.textContent = "Check for updates"; }
+  await updFetch();
+}
+
+async function dmUpdatesApply() {
+  const btn = $("dm-upd-apply");
+  if (btn) btn.disabled = true;
+  let st;
+  try {
+    st = await api("/api/updates/apply", { method: "POST", body: {} });
+  } catch (e) {
+    toast("Could not start the update: " + e.message, "err");
+    if (btn) btn.disabled = false;
+    return;
+  }
+  if (st.state === "error") {
+    $("dm-prog").classList.remove("hidden");
+    $("dm-fill").style.width = "0%";
+    $("dm-prog-msg").textContent = "Not started: " + (st.error || "unknown error");
+    if (btn) btn.disabled = false;
+    return;
+  }
+  clog(`data update started — ${st.total} piece(s) from the newer release`, "info");
+  dmProgress(); // the regular install progress UI; the job shares its state
+}
+
 /* ---------- boot ---------- */
 (async function boot() {
   let h = null;
@@ -1518,4 +1625,14 @@ async function dmPollProgress() {
   doSearch(false, "the newest records").catch(() => {});
   await loadSources().catch(() => {});
   await loadGroups().catch(() => {});
+  // the startup update check (one request to GitHub) may still be running:
+  // poll briefly so the "New version available" banner lands when it does
+  const seen = await updFetch();
+  if (seen && seen.checking) {
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const st = await updFetch();
+      if (st && !st.checking) break;
+    }
+  }
 })();

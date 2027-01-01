@@ -29,6 +29,11 @@
   <button id="btn-stop" class="danger" title="gracefully stop the server (in the desktop window this also closes the app)">Stop</button>
 </header>
 
+<div id="upd-banner" class="hidden" title="A newer app release is published — the link opens its release page">
+  <span id="upd-banner-text"></span>
+  <a id="upd-banner-link" href="#" target="_blank" rel="noopener">New version available →</a>
+</div>
+
 <nav id="tabs">
   <button data-tab="search" class="active">Search</button>
   <button data-tab="sources">Sources</button>
@@ -330,6 +335,16 @@
         <div class="desc">Nothing to download; each search queries the official portal (with your OK) and caches the results locally.</div>
         <div class="ups"><span class="u">Up:</span> you're searching in seconds, and it's always current. &nbsp;<span class="d">Down:</span> a search that hits several portals takes ages. And it's the limited path — some capabilities (better cross-source digging, on the roadmap) only work when the data is local. Results follow one-shot retention: auto-removed after 30 days unless you flag them Keep.</div>
       </div>
+    </div>
+
+    <div class="dm-updates" id="dm-updates">
+      <div class="dm-upd-top">
+        <button id="dm-check-updates">Check for updates</button>
+        <span class="dim" id="dm-upd-last"></span>
+        <label class="dm-upd-setting dim"><input type="checkbox" id="dm-upd-startup"> Check for updates at startup</label>
+      </div>
+      <div class="dim dm-upd-note">Contacts GitHub once at startup; nothing about your searches is sent.</div>
+      <div id="dm-upd-body"></div>
     </div>
 
     <div class="dm-cols">

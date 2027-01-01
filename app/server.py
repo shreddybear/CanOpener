@@ -19,6 +19,7 @@ from core import narrative as narr_mod
 from core import search
 from core import setup as setup_mod
 from core import pieces as pieces_mod
+from core import update_check as updates_mod
 from core import watch as watch_mod
 from connectors import registry
 
@@ -465,6 +466,10 @@ def create_app(db_path: str) -> Flask:
     _seed_sources(db_path)
     threading.Thread(target=_scheduler_loop, args=(db_path,), daemon=True).start()
     threading.Thread(target=_entity_norms_warmup, args=(db_path,), daemon=True).start()
+    # one request to GitHub for the latest releases, in the background, so a
+    # slow or absent network never delays the open (setting: on by default)
+    if updates_mod.get_setting(db_path):
+        threading.Thread(target=updates_mod.check, args=(db_path,), daemon=True).start()
 
     @app.route("/")
     def index():
@@ -1414,7 +1419,9 @@ def create_app(db_path: str) -> Flask:
         row = _one(con, "SELECT piece_sha256 FROM sources WHERE source_id = ?", [sid])
         return bool(row and row["piece_sha256"] == meta["sha256"] and n_have == meta["records"])
 
-    def _data_job(jobs: list[tuple[str, str]]) -> None:
+    def _data_job(jobs: list[tuple[str, str]], update: dict | None = None) -> None:
+        # update = {"tag": <newer data release>, "manifest": {sid: meta}} —
+        # set when the run installs the newer pieces a data release offers
         official_cache = pathlib.Path(db_path).parent / "cache"
         pieces_cache = official_cache / "pieces"
         con = dbmod.open_db(db_path)
@@ -1453,7 +1460,16 @@ def create_app(db_path: str) -> Flask:
                 _last = {"t": 0.0}
                 try:
                     if mode == "prebuilt":
-                        url = pieces_mod.piece_url(sid)
+                        if update and sid in update["manifest"]:
+                            # the newer data release's piece, not the bundled one
+                            meta = update["manifest"][sid]
+                            url = (
+                                f"https://github.com/{pieces_mod.REPO}/releases/download/"
+                                f"{update['tag']}/{meta['file']}"
+                            )
+                        else:
+                            meta = None
+                            url = pieces_mod.piece_url(sid)
 
                         def prog(done, total, msg):
                             _data_set(bytes_done=done, bytes_total=total, phase="downloading", message=msg)
@@ -1468,10 +1484,14 @@ def create_app(db_path: str) -> Flask:
                                 )
 
                         _data_install_log(f"{sid}: piece url {url}")
-                        raw = pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
+                        raw = (
+                            pieces_mod.fetch_piece_meta(sid, url, meta, pieces_cache / sid, progress=prog)
+                            if meta is not None
+                            else pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
+                        )
                         _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
                         _data_install_log(f"{sid}: piece ready — installing into the database")
-                        n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=not batch)
+                        n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=not batch, meta=meta)
                     else:  # official
                         m = setup_mod.MANIFEST[sid]
 
@@ -1552,6 +1572,10 @@ def create_app(db_path: str) -> Flask:
         corp_name = "Federal corporate registry — Corporations Canada (live search)"
         ordered = [s for s in setup_mod.DATA_SOURCE_ORDER if s in pieces_mod.PIECES]
         ordered += [s for s in pieces_mod.PIECES if s not in ordered]  # safety: any new piece
+        # which pieces a newer data release replaces (last update check)
+        upd_by_sid = {
+            u["source_id"]: u for u in (updates_mod.state(db_path).get("updates") or [])
+        }
         sources = []
         for sid in ordered:
             spec = known.get(sid)
@@ -1569,6 +1593,9 @@ def create_app(db_path: str) -> Flask:
                     "local_records": local_counts.get(sid, 0),
                     "install_method": install_methods.get(sid),
                     "live_records": live_counts.get(sid, 0),
+                    # a newer data release's piece for this source, when the
+                    # last check found one — the Data screen offers it
+                    "update": upd_by_sid.get(sid),
                 }
             )
         return {"records": total, "sources": sources, "presets": setup_mod.DATA_PRESETS}
@@ -1671,6 +1698,115 @@ def create_app(db_path: str) -> Flask:
 
     @app.route("/api/data/status")
     def api_data_status():
+        return jsonify(_data_status())
+
+    # ---- update check -----------------------------------------------------
+    # one request to GitHub for the latest app-*/data-* releases; nothing the
+    # user typed or searched ever leaves the machine
+    _UPDATE_CHECKING = {"on": False}
+    _UPDATE_CHECK_LOCK = threading.Lock()
+
+    def _run_update_check() -> bool:
+        with _UPDATE_CHECK_LOCK:
+            if _UPDATE_CHECKING["on"]:
+                return False
+            _UPDATE_CHECKING["on"] = True
+        try:
+            updates_mod.check(db_path)
+        except Exception:
+            # check() catches network errors itself; a disk error writing the
+            # state must not take the app down
+            pass
+        finally:
+            with _UPDATE_CHECK_LOCK:
+                _UPDATE_CHECKING["on"] = False
+        return True
+
+    @app.route("/api/updates")
+    def api_updates():
+        st = updates_mod.state(db_path)
+        if st.get("latest_app_tag"):
+            st["app_release_url"] = f"https://github.com/{pieces_mod.REPO}/releases/tag/{st['latest_app_tag']}"
+        if st.get("latest_data_tag"):
+            st["data_release_url"] = f"https://github.com/{pieces_mod.REPO}/releases/tag/{st['latest_data_tag']}"
+        with _UPDATE_CHECK_LOCK:
+            st["checking"] = _UPDATE_CHECKING["on"]
+        return jsonify(st)
+
+    @app.route("/api/updates/check", methods=["POST"])
+    def api_updates_check():
+        started = _run_update_check()
+        return jsonify({"ok": True, "checking": started})
+
+    @app.route("/api/updates/setting")
+    def api_updates_setting():
+        return jsonify({"check_at_startup": updates_mod.get_setting(db_path)})
+
+    @app.route("/api/updates/setting", methods=["POST"])
+    def api_updates_setting_set():
+        d = request.get_json(silent=True) or {}
+        return jsonify(updates_mod.set_setting(db_path, bool(d.get("check_at_startup"))))
+
+    @app.route("/api/updates/apply", methods=["POST"])
+    def api_updates_apply():
+        # install only the pieces a newer data release offers — through the
+        # regular install job, so progress, logging and checkpoints all
+        # behave exactly like a normal prebuilt install
+        d = request.get_json(silent=True) or {}
+        if _install_in_flight():
+            return jsonify(_data_status()), 409
+        changes = updates_mod.state(db_path).get("updates") or []
+        want = d.get("source_ids")
+        if want is not None:
+            changes = [c for c in changes if c["source_id"] in set(want)]
+        if not changes:
+            return jsonify({"ok": False, "error": "no updates are available right now — run the check again"}), 400
+        tags = {c.get("new_tag") for c in changes}
+        if len(tags) != 1 or None in tags or any(not c.get("new_file") for c in changes):
+            return jsonify({"ok": False, "error": "the update information is incomplete — run the check again"}), 400
+        tag = tags.pop()
+        jobs = [(c["source_id"], "prebuilt") for c in changes]
+        update = {
+            "tag": tag,
+            "manifest": {
+                c["source_id"]: {
+                    "file": c["new_file"], "size": c["new_size"],
+                    "sha256": c["new_sha"], "records": c["new_records"],
+                }
+                for c in changes
+            },
+        }
+        # the pre-flight probe can take up to its timeout; it must not write
+        # install state, or it could mark an in-flight run as an error
+        probe_error = None
+        url = f"https://github.com/{pieces_mod.REPO}/releases/download/{tag}/{changes[0]['new_file']}"
+        if url.startswith("http"):
+            ok, why = _prebuilt_reachable(url)
+            if not ok:
+                probe_error = why
+        with _DATA_LOCK:
+            # re-check under the same lock that starts the thread — a run
+            # may have begun while the probe was in flight
+            if _DATA_THREAD["t"] is not None and _DATA_THREAD["t"].is_alive():
+                return jsonify(_data_status()), 409
+            if probe_error is not None:
+                _data_install_log(f"pre-flight probe failed (update): {probe_error}")
+                _DATA.update(state="error", error=probe_error, percent=0, index=0,
+                             total=len(jobs), source=None, phase=None,
+                             message=probe_error, done=[], failed=[], records=0,
+                             started_at=time.time(), finished_at=None)
+                return jsonify(_data_status())
+            # force: the run exists to replace the installed pieces
+            _DATA_FORCE["force"] = True
+            _DATA["skipped"] = []
+            _DATA.update(
+                state="running", index=0, total=len(jobs), source=None, phase="starting",
+                percent=0, bytes_done=0, bytes_total=0,
+                message=f"Starting {len(jobs)} update(s)…",
+                done=[], failed=[], records=0, started_at=time.time(), finished_at=None,
+            )
+            _DATA_THREAD["t"] = threading.Thread(target=_data_job, args=(jobs, update), daemon=True)
+            _DATA_THREAD["t"].start()
         return jsonify(_data_status())
 
     return app
