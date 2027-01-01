@@ -335,6 +335,10 @@ def create_app(db_path: str) -> Flask:
     except Exception:
         pass
     try:
+        con.execute("ALTER TABLE sources ADD COLUMN piece_sha256 VARCHAR")
+    except Exception:
+        pass
+    try:
         con.execute("CREATE INDEX IF NOT EXISTS idx_group_members ON group_members(group_id, record_id)")
     except Exception:
         pass
@@ -441,6 +445,14 @@ def create_app(db_path: str) -> Flask:
             print(f"[migration] elections: folded {n} per-leadership-contestant repeat rows", flush=True)
     except Exception as e:
         print(f"[migration] elections leadership fold failed: {type(e).__name__}: {e}", flush=True)
+    # flush the startup migrations' catalog work now, while no other
+    # connection is active: a pending .wal from the first run on a new
+    # schema has been observed to block later checkpoints, and the install
+    # that follows a first run must be able to checkpoint freely
+    try:
+        con.execute("CHECKPOINT")
+    except Exception:
+        pass
     # R2-01: keep this connection open for the life of the process (see
     # _ANCHOR). Closing it here is what used to leave the file unheld between
     # requests.
@@ -743,6 +755,14 @@ def create_app(db_path: str) -> Flask:
             except Exception as we:
                 r["watch_error"] = str(we)
             bump_data_version()
+            # no large .wal left behind after an update — best effort: the
+            # update is committed either way; if a checkpoint cannot run
+            # right now (another write transaction is active in-process),
+            # the WAL flushes at the next checkpoint or when the app closes
+            try:
+                con.execute("CHECKPOINT")
+            except duckdb.TransactionException:
+                print(f"[update] {source_id}: checkpoint deferred (another write in progress)", flush=True)
             return jsonify(r)
         except Exception as e:
             print(f"[update] {source_id} failed: {type(e).__name__}: {e}", flush=True)
@@ -1382,16 +1402,45 @@ def create_app(db_path: str) -> Flask:
         except OSError:
             pass
 
+    def _prebuilt_unchanged(con, sid: str, n_have: int) -> bool:
+        # the installed source already carries exactly this release's piece —
+        # same sha256 and the same record count — so reinstalling it would
+        # delete and re-insert identical rows. Works even when the source
+        # came in via another method, which is what makes a data-release
+        # update touch only the pieces that actually changed.
+        meta = pieces_mod.PIECES.get(sid)
+        if not meta:
+            return False
+        row = _one(con, "SELECT piece_sha256 FROM sources WHERE source_id = ?", [sid])
+        return bool(row and row["piece_sha256"] == meta["sha256"] and n_have == meta["records"])
+
     def _data_job(jobs: list[tuple[str, str]]) -> None:
         official_cache = pathlib.Path(db_path).parent / "cache"
         pieces_cache = official_cache / "pieces"
         con = dbmod.open_db(db_path)
         _data_install_log(f"starting {len(jobs)} source(s): {', '.join(s for s, _ in jobs)}")
+        # a multi-source prebuilt replace is a bulk replace: the
+        # entity_mentions indexes are dropped once for the whole run and
+        # rebuilt once at the end — rebuilding them once per source would
+        # pay a full-table build every time
+        batch = len(jobs) >= 2 and all(mode == "prebuilt" for _, mode in jobs)
+        if batch:
+            con.execute("DROP INDEX IF EXISTS idx_em_norm")
+            con.execute("DROP INDEX IF EXISTS idx_em_record")
+            _data_install_log("batch prebuilt replace: entity_mentions indexes dropped for the run")
         try:
             for i, (sid, mode) in enumerate(jobs):
-                # don't re-download what is already installed via this method
+                # don't re-download what is already installed: an unchanged
+                # piece (same sha256, same count) needs no wipe-and-redo at
+                # all, and neither does data installed via this method
                 row = con.execute("SELECT install_method FROM sources WHERE source_id = ?", [sid]).fetchone()
                 n_have = con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [sid]).fetchone()[0]
+                if (not _DATA_FORCE["force"]) and mode == "prebuilt" and n_have > 0 and _prebuilt_unchanged(con, sid, n_have):
+                    with _DATA_LOCK:
+                        skipped = _DATA["skipped"] + [{"id": sid, "reason": "unchanged — the installed piece is the current one"}]
+                    _data_set(skipped=skipped, message=f"{sid}: unchanged since install — skipped")
+                    _data_install_log(f"{sid}: piece unchanged since install ({n_have:,} records) — skipped, no download")
+                    continue
                 if (not _DATA_FORCE["force"]) and n_have > 0 and row and row[0] == mode:
                     with _DATA_LOCK:
                         skipped = _DATA["skipped"] + [{"id": sid, "reason": f"already installed via {mode}"}]
@@ -1422,7 +1471,7 @@ def create_app(db_path: str) -> Flask:
                         raw = pieces_mod.fetch_piece(sid, pieces_cache / sid, progress=prog)
                         _data_set(phase="ingesting", message=f"Installing {sid} into the database…")
                         _data_install_log(f"{sid}: piece ready — installing into the database")
-                        n = pieces_mod.ingest_piece(con, raw, sid)
+                        n = pieces_mod.ingest_piece(con, raw, sid, manage_indexes=not batch)
                     else:  # official
                         m = setup_mod.MANIFEST[sid]
 
@@ -1437,6 +1486,10 @@ def create_app(db_path: str) -> Flask:
                         # connector.ingest already synced this source's
                         # norms into entity_norms — no full re-scan
                         con.execute("UPDATE sources SET install_method = 'official' WHERE source_id = ?", [sid])
+                        try:
+                            con.execute("CHECKPOINT")  # prebuilt ingests flush their own
+                        except duckdb.TransactionException:
+                            _data_install_log(f"{sid}: checkpoint deferred (another write in progress)")
                     bump_data_version()
                     with _DATA_LOCK:
                         done = _DATA["done"] + [{"id": sid, "records": n}]
@@ -1450,6 +1503,28 @@ def create_app(db_path: str) -> Flask:
                     _data_set(failed=failed, message=f"{sid} failed — continuing with the rest")
                     _data_install_log(f"{sid}: FAILED after {time.time() - t0:.0f} s — {type(e).__name__}: {e}")
         finally:
+            if batch:
+                # always restore, even if a source failed mid-run
+                con.execute("CREATE INDEX IF NOT EXISTS idx_em_norm ON entity_mentions(entity_norm)")
+                con.execute("CREATE INDEX IF NOT EXISTS idx_em_record ON entity_mentions(record_id)")
+                _data_install_log("batch prebuilt replace: entity_mentions indexes rebuilt")
+            # flush the run so no large .wal is left behind — best effort,
+            # with a short retry while other in-process writes (a concurrent
+            # live fetch) finish; the data is committed either way and the
+            # WAL flushes at the next checkpoint or when the app closes
+            for _attempt in range(6):
+                try:
+                    con.execute("CHECKPOINT")
+                    break
+                except duckdb.TransactionException:
+                    if _attempt == 2:
+                        # this connection may be carrying the stale state of
+                        # its own blocked attempts: try one fresh connection
+                        con.close()
+                        con = dbmod.open_db(db_path)
+                    if _attempt == 5:
+                        _data_install_log("final checkpoint deferred (another write in progress) — the WAL will flush when the app closes")
+                    time.sleep(3)
             con.close()
         with _DATA_LOCK:
             n_done, n_failed, n_skipped, n_recs = (
@@ -1550,7 +1625,9 @@ def create_app(db_path: str) -> Flask:
         for sid, mode in jobs:
             row = _one(con0, "SELECT install_method FROM sources WHERE source_id = ?", [sid])
             n_have = _one(con0, "SELECT COUNT(*) AS n FROM records WHERE source_id = ?", [sid])["n"]
-            if (not force) and n_have > 0 and row and row.get("install_method") == mode:
+            if (not force) and mode == "prebuilt" and n_have > 0 and _prebuilt_unchanged(con0, sid, n_have):
+                skipped_pre.append({"id": sid, "reason": "unchanged — the installed piece is the current one"})
+            elif (not force) and n_have > 0 and row and row.get("install_method") == mode:
                 skipped_pre.append({"id": sid, "reason": f"already installed via {mode}"})
             else:
                 kept.append((sid, mode))

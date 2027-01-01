@@ -20,6 +20,7 @@ import pathlib
 import time
 import urllib.request
 
+import duckdb
 import zstandard as zstd
 
 _HERE = pathlib.Path(__file__).parent
@@ -137,21 +138,40 @@ def _piece_intact(raw: pathlib.Path) -> bool:
         c.close()
 
 
-def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
+# a rebuild of the entity_mentions indexes costs a full-table build no matter
+# how much was touched, so only sources at or above this size pay for a
+# per-source drop-and-rebuild; smaller ones keep the indexes and maintain
+# them row-by-row (cheap at that size)
+_INDEX_BULK_THRESHOLD = 100_000
+
+
+def ingest_piece(con, raw_path: pathlib.Path, source_id: str, manage_indexes: bool = True) -> int:
     """Atomically replace one source's data from an unpacked piece.
 
     Delete the source's existing records + mentions and load the piece's in a
     single transaction — a failed load rolls back and leaves the previous data
-    exactly as it was. Returns the source's record count after ingest.
+    exactly as it was. Big sources drop the entity_mentions indexes for the
+    wipe and rebuild them at the end (maintaining them row-by-row through a
+    million-row delete-then-insert is most of the cost of a reinstall);
+    multi-source runs pass manage_indexes=False and handle the drop/rebuild
+    once around the whole batch. The piece's sha256 is recorded on the source
+    row so an unchanged piece is recognized and skipped on the next install.
+    Returns the source's record count after ingest.
     """
+    meta = PIECES[source_id]
+    drop_idx = manage_indexes and meta["records"] >= _INDEX_BULK_THRESHOLD
     # bound, not spliced: the path may carry quotes (user-chosen data dir)
     con.execute("ATTACH ? AS piece (READ_ONLY)", [str(raw_path)])
     try:
         con.execute("BEGIN TRANSACTION")
         try:
+            if drop_idx:
+                con.execute("DROP INDEX IF EXISTS idx_em_norm")
+                con.execute("DROP INDEX IF EXISTS idx_em_record")
             con.execute(
-                "DELETE FROM entity_mentions WHERE record_id IN "
-                "(SELECT record_id FROM records WHERE source_id = ?)",
+                "DELETE FROM entity_mentions em USING "
+                "(SELECT record_id FROM records WHERE source_id = ?) x "
+                "WHERE em.record_id = x.record_id",
                 [source_id],
             )
             con.execute("DELETE FROM records WHERE source_id = ?", [source_id])
@@ -177,6 +197,12 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
                   install_method = 'prebuilt'
                 """
             )
+            con.execute("UPDATE sources SET piece_sha256 = ? WHERE source_id = ?",
+                        [meta["sha256"], source_id])
+            if drop_idx:
+                # rebuild after the inserts: a bulk build, no per-row maintenance
+                con.execute("CREATE INDEX IF NOT EXISTS idx_em_norm ON entity_mentions(entity_norm)")
+                con.execute("CREATE INDEX IF NOT EXISTS idx_em_record ON entity_mentions(record_id)")
             con.execute("COMMIT")
         except Exception:
             con.execute("ROLLBACK")
@@ -194,4 +220,13 @@ def ingest_piece(con, raw_path: pathlib.Path, source_id: str) -> int:
         )
     finally:
         con.execute("DETACH piece")
+        # flush the work behind this piece so no large .wal is left behind.
+        # Best effort: a checkpoint cannot run while another write
+        # transaction is active in-process (a concurrent fetch, a startup
+        # migration); the data is committed either way, and the WAL flushes
+        # at the next checkpoint or when the app closes
+        try:
+            con.execute("CHECKPOINT")
+        except duckdb.TransactionException:
+            pass
     return con.execute("SELECT COUNT(*) FROM records WHERE source_id = ?", [source_id]).fetchone()[0]

@@ -175,10 +175,12 @@ def migrate_briefing_rekey(con: duckdb.DuckDBPyConnection) -> int:
     Identical notes (one content key) rekey to distinct ids: the first
     keeps the base key, the later ones get |2, |3 — same counter as the
     connector, so the map never collides. Returns the number of ids
-    changed (0 when already migrated). Idempotent. The UPDATE over
+    changed (0 when already migrated).     Idempotent. The UPDATE over
     records (a primary-key change) is the slow part — a tens-of-seconds
     one-time cost on a large database.
     """
+    if _migration_done(con, "briefing_rekey"):
+        return 0
     con.execute("CREATE TEMP TABLE _bn_map AS " + _bn_map_sql())
     try:
         n_need = con.execute(
@@ -186,6 +188,9 @@ def migrate_briefing_rekey(con: duckdb.DuckDBPyConnection) -> int:
             "WHERE r.record_id <> x.new_rid"
         ).fetchone()[0]
         if not n_need:
+            # nothing to rekey: record that this database was checked, so
+            # later startups skip the one-time distinct scan of every record
+            _mark_migrated(con, "briefing_rekey")
             return 0
         con.execute("BEGIN TRANSACTION")
         try:
@@ -217,12 +222,18 @@ def _migration_done(con: duckdb.DuckDBPyConnection, name: str) -> bool:
 
 
 def _mark_migrated(con: duckdb.DuckDBPyConnection, name: str) -> None:
+    # idempotent: the no-op path of a migration marks "checked, already in
+    # the new shape" the same as the applied path does
     con.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations "
         "(name VARCHAR PRIMARY KEY, applied_at TIMESTAMP WITH TIME ZONE DEFAULT now())"
     )
     with WRITE_LOCK:
-        con.execute("INSERT INTO schema_migrations (name) VALUES (?)", [name])
+        con.execute(
+            "INSERT INTO schema_migrations (name) VALUES (?) "
+            "ON CONFLICT (name) DO NOTHING",
+            [name],
+        )
 
 
 def grants_amendments_fold_needed(con: duckdb.DuckDBPyConnection) -> bool:
@@ -263,6 +274,9 @@ def migrate_grants_amendments(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.P
     Returns the number of rows folded (0 when nothing changed).
     """
     if not grants_amendments_fold_needed(con):
+        # nothing to fold: record that this database was checked, so later
+        # startups skip the repeated scan of the grants rows
+        _mark_migrated(con, "grants_amendments_fold")
         return 0
     csvs = list(csv_dir.glob("grants*.csv"))
     if not csvs:
@@ -314,6 +328,9 @@ def migrate_contracts_amendments(con: duckdb.DuckDBPyConnection, csv_dir: pathli
     retried on a later startup). Returns the number of rows folded.
     """
     if not contracts_amendments_fold_needed(con):
+        # nothing to fold: record that this database was checked, so later
+        # startups skip the repeated scan of the contract rows
+        _mark_migrated(con, "contracts_amendments_fold")
         return 0
     if not list(csv_dir.glob("*contractHistory*.csv")):
         print("[migration] contracts: no local CSV, fold deferred", flush=True)
@@ -362,6 +379,9 @@ def migrate_ati_dedup(con: duckdb.DuckDBPyConnection, csv_dir: pathlib.Path) -> 
     of rows removed.
     """
     if not ati_dedup_needed(con):
+        # nothing to dedup: record that this database was checked, so later
+        # startups skip the repeated scan of the ATI rows
+        _mark_migrated(con, "ati_dedup")
         return 0
     if not (csv_dir / "ati-all.csv").exists() and not (csv_dir / "ati.csv").exists():
         print("[migration] ati: no local CSV, dedup deferred", flush=True)
@@ -408,6 +428,9 @@ def migrate_committee_evidence_stub_fold(con: duckdb.DuckDBPyConnection, sources
     the files are not on disk (deferred). Returns the number of stubs removed.
     """
     if not committee_evidence_stub_fold_needed(con):
+        # nothing to fold: record that this database was checked, so later
+        # startups skip the repeated scan of the committee-evidence rows
+        _mark_migrated(con, "committee_evidence_stub_fold")
         return 0
     ce_dir = sources_dir / "committee_evidence"
     if not ce_dir.is_dir() or not any(ce_dir.iterdir()):
@@ -455,6 +478,9 @@ def migrate_elections_leadership(con: duckdb.DuckDBPyConnection, csv_dir: pathli
     later startup). Returns the number of rows folded.
     """
     if not elections_leadership_fold_needed(con):
+        # nothing to fold: record that this database was checked, so later
+        # startups skip the repeated scan of the elections rows
+        _mark_migrated(con, "elections_leadership_fold")
         return 0
     csv = csv_dir / "PoliticalFinance" / "od_cntrbtn_audt_e.csv"
     if not csv.exists():
