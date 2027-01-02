@@ -509,6 +509,8 @@ async function doSearch(force, label) {
       }
       finish(localMs + " ms");
     }
+    // when this search ran — the search report records it in its header
+    cur.runAt = new Date().toISOString();
     LAST_DSL = sig;
   } finally {
     SEARCH_BUSY = false;
@@ -518,6 +520,92 @@ async function doSearch(force, label) {
 }
 
 $("btn-search").addEventListener("click", () => doSearch(true).catch((e) => toast("Search failed: " + e.message)));
+
+// the search report: the sheet's format applied to a whole search. Up to 1,000
+// results; above that it asks for a narrower search instead of generating.
+async function produceReport() {
+  if (!cur || !cur.rows || !cur.rows.length) { toast("Nothing to report — run a search first."); return; }
+  const localTotal = (cur.totals && cur.totals.records) || cur.rows.length;
+  const liveCount = cur.rows.filter((r) => String(r.record_id || "").startsWith("live-")).length;
+  const totalKnown = localTotal + liveCount;
+  if (totalKnown > 1000) {
+    toast(`This search has ${totalKnown.toLocaleString()} results — the report covers at most 1,000. Narrow the search first (dates, sources, amounts, or a group).`);
+    return;
+  }
+  const dsl = cur.dsl;
+  const what = dsl.entity ? `entity "${dsl.entity}"` : dsl.q ? `"${dsl.q}"` : "(filters only)";
+  const bar = pbar("Report — " + what);
+  try {
+    // re-fetch up to 1,000 rows so the report lists every result, not just
+    // the first page the results table shows
+    const qs = new URLSearchParams(Object.fromEntries(Object.entries(dsl).filter(([, v]) => v != null && v !== "")));
+    qs.set("limit", String(Math.min(1000, Math.max(localTotal, 1))));
+    const res = await api("/api/search?" + qs);
+    let rows = res.rows;
+    // live rows for the same selection, exactly as a live search would add them
+    const liveTargets = SOURCES.filter((s) =>
+      s.live && (s.live_count ?? 0) === 0 &&
+      (!SEL_SOURCES.size || SEL_SOURCES.has(s.source_id)));
+    if ($("f-autolive").checked && (dsl.q || dsl.entity) && liveTargets.length) {
+      const perSource = await Promise.all(liveTargets.map(async (s) => {
+        try {
+          const r = await api("/api/live/" + s.source_id, { method: "POST", body: { query: dsl.q || dsl.entity, consent: true } });
+          return r.rows;
+        } catch (e) { return []; }
+      }));
+      const seen = new Set(rows.map((r) => r.record_id));
+      rows = [...rows, ...perSource.flat().filter((r) => !seen.has(r.record_id))];
+    }
+    const meta = searchReportMeta(dsl, rows, cur.runAt || new Date().toISOString(), localTotal + liveCount);
+    if (rows.length > 1000) rows = rows.slice(0, 1000);
+    Report.openSearch(meta, rows);
+    bar.done(rows.length + " result(s)");
+  } catch (e) {
+    bar.kill();
+    throw e;
+  }
+}
+
+// header facts for the sheet: the search terms, every filter in use, when it
+// ran, and the data release the local rows came from
+function searchReportMeta(dsl, rows, runAtISO, total) {
+  const mo = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  const run = new Date(runAtISO);
+  const runAt = `${mo[run.getMonth()]} ${run.getDate()}, ${run.getFullYear()}, ${String(run.getHours()).padStart(2, "0")}:${String(run.getMinutes()).padStart(2, "0")}`;
+  const title = dsl.q && dsl.entity ? `"${dsl.q}" + entity "${dsl.entity}"`
+    : dsl.q ? `"${dsl.q}"` : dsl.entity ? `entity "${dsl.entity}"` : "filters only";
+  const filters = [];
+  if (dsl.source) filters.push(["SOURCES", dsl.source.split(",").join(", ")]);
+  if (dsl.ref) filters.push(["REFERENCE NO.", dsl.ref]);
+  if (dsl.date_from || dsl.date_to) filters.push(["DATE RANGE", `${dsl.date_from || "…"} to ${dsl.date_to || "…"}`]);
+  if (dsl.min_amount != null || dsl.max_amount != null) filters.push(["AMOUNT", `${dsl.min_amount != null ? "≥ $" + fmtMoney(dsl.min_amount) : ""}${dsl.min_amount != null && dsl.max_amount != null ? " – " : ""}${dsl.max_amount != null ? "≤ $" + fmtMoney(dsl.max_amount) : ""}`]);
+  if (dsl.party) filters.push(["PARTY", dsl.party]);
+  if (dsl.speaker) filters.push(["SPEAKER", dsl.speaker]);
+  if (dsl.group) filters.push(["GROUP", dsl.group]);
+  if (dsl.order) filters.push(["ORDER", { date_desc: "newest first", date_asc: "oldest first", amount_desc: "largest amount first", amount_asc: "smallest amount first" }[dsl.order] || dsl.order]);
+  const sub = filters.length
+    ? filters.map((f) => `${f[0]} ${f[1]}`).join("  ·  ")
+    : "no filters — the whole local set";
+  const dataTag = rows.find((r) => r.data_tag) ? rows.find((r) => r.data_tag).data_tag : null;
+  const localN = rows.length - rows.filter((r) => r.live).length;
+  const liveN = rows.length - localN;
+  const prov = [];
+  prov.push(["DATA RELEASE", dataTag ? dataTag : "the local data does not record a release (installed from the official files)"]);
+  prov.push(["LOCAL RECORDS", String(localN)]);
+  if (liveN) prov.push(["LIVE PORTAL", String(liveN) + " (from the official portal — live data, kept locally; not part of the data release)"]);
+  prov.push(["GENERATED", runAt]);
+  const out = rows.slice(0, 1000).map((r) => ({
+    date: r.record_date || "",
+    source: r.source_id,
+    ref: r.source_ref || "",
+    title: r.title || "",
+    amount: r.amount != null ? r.amount : null,
+    live: String(r.record_id || "").startsWith("live-"),
+  }));
+  return { title, subtitle: sub, runAt, stampDate: run.toISOString().slice(0, 10), filters, prov, total, rows: out };
+}
+
+$("btn-report").addEventListener("click", () => produceReport().catch((e) => toast("Report failed: " + e.message)));
 
 function entCell(ents) {
   if (!ents) return "";
@@ -832,7 +920,7 @@ async function loadGroups() {
     if (b.dataset.act === "run") {
       const qs = new URLSearchParams({ limit: 100 });
       const res = await api(`/api/groups/${b.dataset.id}/search?` + qs);
-      cur = { dsl: { group: b.dataset.id }, ...res };
+      cur = { dsl: { group: b.dataset.id }, runAt: new Date().toISOString(), ...res };
       document.querySelectorAll("#tabs button").forEach((x) => x.classList.remove("active"));
       document.querySelector('#tabs button[data-tab="search"]').classList.add("active");
       document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));

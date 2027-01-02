@@ -360,6 +360,41 @@
     return L;
   }
 
+  // one line per search result, in the sheet's own language: a mono meta line
+  // (date, source, reference, provenance) with the amount at the right, then
+  // the title, wrapped as many lines as it needs — no caps anywhere
+  function layoutSearch(meta, rows) {
+    const n = rows.length;
+    const liveN = rows.filter((r) => r.live).length;
+    const withAmt = rows.filter((r) => r.amount != null);
+    const totalAmt = withAmt.length ? withAmt.reduce((s, r) => s + r.amount, 0) : null;
+    const stats = [["RESULTS", n.toLocaleString()]];
+    if (totalAmt != null) stats.push(["AMOUNT", money(totalAmt)]);
+    stats.push(["SOURCES", String(new Set(rows.map((r) => r.source)).size)]);
+    stats.push(["RUN", meta.runAt]);
+    const sections = [];
+    if (meta.filters.length) sections.push({ label: "FILTERS", tags: ["evidence"], items: meta.filters });
+    return {
+      type: "SEARCH REPORT",
+      title: meta.title,
+      subtitle: meta.subtitle || "",
+      stampDate: meta.stampDate,
+      ref: "",
+      stats,
+      sections,
+      results: rows,
+      resultsLabel: n === meta.total ? "RESULTS (" + n.toLocaleString() + ")" :
+        "RESULTS (" + n.toLocaleString() + " OF " + meta.total.toLocaleString() + " — THE REST ARE NOT SHOWN)",
+      prov: {
+        head: "OFFICIAL PROVENANCE — DATA RELEASE",
+        stamp: "SEARCH REPORT",
+        rows: meta.prov,
+      },
+      searchMeta: meta,
+      rec: null,
+    };
+  }
+
   /* ---------- canvas primitives ---------- */
 
   let _mctx = null;
@@ -503,6 +538,30 @@
     return 34 + n * 17 + 12;
   }
 
+  // the meta line of one result row: date, source, reference, provenance —
+  // mono, small; the title below it is the record's own text, never capped
+  function resultMeta(r) {
+    return dateLine(r.date) + "  ·  " + String(r.source).toUpperCase() +
+      (r.ref ? "  ·  REF " + r.ref : "") + "  ·  " + (r.live ? "LIVE PORTAL" : "LOCAL DATA");
+  }
+
+  // meta block (m lines @13) + 12 gap + title block (t lines @17) + 20 pad
+  function resultRowH(ctx, r) {
+    ctx.font = `600 9.5px ${MONO}`;
+    const m = wrap(ctx, resultMeta(r), W - M * 2 - 150, Infinity).length;
+    ctx.font = `500 12.5px ${FONT}`;
+    const t = wrap(ctx, r.title || "(untitled)", W - M * 2 - 24, Infinity).length;
+    return m * 13 + 12 + t * 17 + 20;
+  }
+
+  function resultsH(L) {
+    if (!L.results) return 0;
+    const ctx = measure();
+    let h = 30; // tick + label block
+    for (const r of L.results) h += resultRowH(ctx, r);
+    return h + 8;
+  }
+
   // one pass, cached on the layout — heights and drawing must mirror exactly
   function narrBlocks(L) {
     if (L.narrCache) return L.narrCache;
@@ -546,8 +605,12 @@
     return rows.map((r) => wrap(ctx, r[1], w - 120 - 150, Infinity).length);
   }
 
+  function provRowsFor(L) {
+    return L.prov ? L.prov.rows : provRows(L.rec);
+  }
+
   function provH(L, mode) {
-    const rows = provRows(L.rec);
+    const rows = provRowsFor(L);
     const ctx = measure();
     const lineH = mode === "evidence" ? 20 : 19;
     ctx.font = `${mode === "evidence" ? 12.5 : 11.5}px ${MONO}`;
@@ -563,6 +626,7 @@
     if (L.narrative) h += 22 + narrH(L);
     if (evFirst) h += 22 + provH(L, mode) + 22;
     h += 22 + packColumns(orderedSections(L, mode), mode, colW);
+    if (L.results) h += 22 + resultsH(L);
     if (L.fulltext) h += 22 + fulltextH(L);
     if (!evFirst) h += 22 + provH(L, mode);
     h += 16 + 34; // footer
@@ -576,11 +640,11 @@
     // kicker
     ctx.fillStyle = RED;
     ctx.font = `700 11px ${FONT}`;
-    drawSpaced(ctx, "GOVERNMENT OF CANADA RECORD", M, y0 + 14, 2.2);
+    drawSpaced(ctx, L.results ? "CANOPENER SEARCH REPORT" : "GOVERNMENT OF CANADA RECORD", M, y0 + 14, 2.2);
     ctx.fillRect(M, y0 + 22, 150, 2);
     // date stamp (right) — grows when the reference wraps
     const sx = M + w0 - 104, sy = y0 + 2, sh = stampH(L);
-    const sp = stampParts(L.rec.record_date);
+    const sp = stampParts(L.stampDate || (L.rec ? L.rec.record_date : null));
     ctx.fillStyle = PAPER2;
     rrect(ctx, sx, sy, 104, sh, 6);
     ctx.fill();
@@ -762,7 +826,7 @@
   function drawProv(ctx, L, top, w, mode) {
     const x = M;
     const h = provH(L, mode);
-    const rows = provRows(L.rec);
+    const rows = provRowsFor(L);
     const lineH = mode === "evidence" ? 20 : 19;
     ctx.fillStyle = PAPER2;
     rrect(ctx, x, top, w, h, 8);
@@ -775,7 +839,7 @@
     ctx.setLineDash([]);
     ctx.fillStyle = RED;
     ctx.font = `700 10px ${FONT}`;
-    drawSpaced(ctx, "OFFICIAL PROVENANCE — LOCAL COPY", x + 16, top + 26, 1.2);
+    drawSpaced(ctx, L.prov ? L.prov.head : "OFFICIAL PROVENANCE — LOCAL COPY", x + 16, top + 26, 1.2);
     ctx.font = `${mode === "evidence" ? 12.5 : 11.5}px ${MONO}`;
     let ry = top + 48;
     for (const r of rows) {
@@ -795,11 +859,45 @@
     ctx.fill();
     ctx.fillStyle = "#fff";
     ctx.font = `800 9.5px ${FONT}`;
-    const label = "LOCAL COPY";
+    const label = L.prov ? L.prov.stamp : "LOCAL COPY";
     const tw = ctx.measureText(label).width + label.length * 1.5;
     drawSpaced(ctx, label, mx + (sw - tw) / 2, my + 20, 1.5);
     ctx.restore();
     return top + h;
+  }
+
+  function drawResults(ctx, L, top) {
+    const w0 = W - M * 2;
+    const y = top + 12; // label baseline
+    ctx.fillStyle = RED;
+    ctx.fillRect(M, y - 11, 4, 15);
+    ctx.fillStyle = INK;
+    ctx.font = `700 12px ${FONT}`;
+    drawSpaced(ctx, L.resultsLabel, M + 11, y, 1);
+    let ry = top + 20;
+    for (const r of L.results) {
+      const rh = resultRowH(ctx, r);
+      const m = wrap(ctx, resultMeta(r), w0 - 150, Infinity, Infinity);
+      ctx.font = `600 9.5px ${MONO}`;
+      ctx.fillStyle = DIMT;
+      m.forEach((t, i) => ctx.fillText(t, M + 12, ry + 10 + i * 13));
+      if (r.amount != null) {
+        ctx.fillStyle = RED;
+        ctx.font = `700 12.5px ${FONT}`;
+        ctx.textAlign = "right";
+        ctx.fillText(money(r.amount), M + w0 - 12, ry + 10);
+        ctx.textAlign = "left";
+      }
+      ctx.font = `500 12.5px ${FONT}`;
+      ctx.fillStyle = INK;
+      const tf = ry + 10 + m.length * 13 + 12;
+      wrap(ctx, r.title || "(untitled)", w0 - 24, Infinity).forEach((t, i) =>
+        ctx.fillText(t, M + 12, tf + i * 17));
+      ctx.fillStyle = LINE;
+      ctx.fillRect(M + 12, ry + rh - 10, w0 - 24, 1);
+      ry += rh;
+    }
+    return top + resultsH(L);
   }
 
   function drawFooter(ctx, L, y) {
@@ -855,6 +953,7 @@
     if (L.narrative) y = drawNarrative(ctx, L, y) + 22;
     if (mode === "evidence") y = drawProv(ctx, L, y, w0, mode) + 22;
     y = drawBody(ctx, L, y, mode) + 22;
+    if (L.results) y = drawResults(ctx, L, y) + 22;
     if (L.fulltext) y = drawFulltext(ctx, L, y) + 22;
     if (mode !== "evidence") y = drawProv(ctx, L, y, w0, mode);
     drawFooter(ctx, L, y + 16);
@@ -922,15 +1021,59 @@
     render();
   }
 
+  function openSearch(meta, rows) {
+    st = {
+      rec: null,
+      layout: layoutSearch(meta, rows),
+      mode: "balanced",
+      zoom: 0.8,
+      color: "#ffd400",
+      shapes: [],
+      drawing: null,
+    };
+    cacheValid = false;
+    $("reportmodal").classList.remove("hidden");
+    document.querySelectorAll("#reportmodal [data-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mode === st.mode));
+    render();
+  }
+
   function close() { $("reportmodal").classList.add("hidden"); st = null; }
 
   function retheme() {
     if (!st) return;
-    open(st.rec);
+    if (st.layout.results) openSearch(st.layout.searchMeta, st.layout.results);
+    else open(st.rec);
   }
 
   function copyText() {
     const L = st.layout, r = st.rec;
+    if (L.results) {
+      const m = L.searchMeta;
+      const lines = [
+        "CANOPENER SEARCH REPORT",
+        L.type,
+        L.title,
+      ];
+      if (L.subtitle) lines.push(L.subtitle);
+      lines.push("");
+      L.stats.forEach((s) => lines.push(`${s[0]}: ${s[1]}`));
+      for (const sec of L.sections) {
+        lines.push("");
+        lines.push(sec.label);
+        for (const it of sec.items) lines.push(it.k ? `${it.k}: ${it.v}` : "• " + it.v);
+      }
+      lines.push("");
+      lines.push(L.resultsLabel);
+      L.results.forEach((res, i) => {
+        lines.push(`${i + 1}. ${resultMeta(res)}${res.amount != null ? "  " + money(res.amount) : ""}`);
+        lines.push("   " + (res.title || "(untitled)"));
+      });
+      lines.push("");
+      lines.push(L.prov.head);
+      L.prov.rows.forEach((p) => lines.push(`${p[0]}: ${p[1]}`));
+      lines.push("CanOpener — local, yours, searchable");
+      return lines.join("\n");
+    }
     const lines = [
       "GOVERNMENT OF CANADA RECORD",
       L.type,
@@ -970,6 +1113,10 @@
   }
 
   function safeRef() {
+    if (st.layout.results) {
+      const s = String(st.layout.title).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+      return "search-" + (s || "report");
+    }
     const r = st.rec;
     const s = String(r.source_ref || r.record_id || "record").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
     return s || "record";
@@ -1173,5 +1320,5 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => { wire(); });
-  window.Report = { open, close, retheme };
+  window.Report = { open, close, retheme, openSearch };
 })();

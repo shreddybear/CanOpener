@@ -601,12 +601,18 @@ def create_app(db_path: str) -> Flask:
 
     @app.route("/api/search")
     def api_search():
-        limit = min(int(request.args.get("limit", 50)), 500)
+        # 1000 so the search report (up to 1,000 results) can page everything
+        # in one call
+        limit = min(int(request.args.get("limit", 50)), 1000)
         res = run_search_with_expansion(dsl_from_args(request.args, limit), limit)
+        con = get_db(db_path)
+        install = dict(con.execute("SELECT source_id, install_method FROM sources").fetchall())
         for row in res["rows"]:
             row["record_date"] = _ser(row["record_date"])
             row["capture_date"] = _ser(row["capture_date"])
             row["amount"] = float(row["amount"]) if row.get("amount") is not None else None
+            # provenance: prebuilt rows say which data release they came from
+            row["data_tag"] = pieces_mod.TAG if install.get(row["source_id"]) == "prebuilt" else None
         return jsonify(res)
 
     @app.route("/api/record/<rid>")
