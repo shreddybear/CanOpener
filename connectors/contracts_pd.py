@@ -66,12 +66,16 @@ class ContractsPDConnector(ConnectorBase):
         original_value (within $1) across its rows, or it has no
         original_value but exactly one contract_date on every row. Otherwise the
         shared id hides unrelated contracts and it is left unfolded. A group
-        is also left unfolded when it may hold more than one contract: its
-        rows carry more than one distinct vendor name (compared normalized for
-        case, punctuation and legal suffixes), or it has no original_value
-        and one of its rows has no usable reporting period, or the same
-        reporting period carries different reference numbers. When in doubt,
-        the rows stay separate records. The latest
+        is also left unfolded when it may hold more than one contract: it has
+        no original_value and one of its rows has no usable reporting period,
+        or the same reporting period carries different reference numbers. Rows
+        that carry more than one distinct vendor name (compared normalized for
+        case, punctuation and legal suffixes) still fold when they are
+        chain-linked: a later row's original_value equals an earlier row's
+        contract_value or original_value (within $1) and the contract_date is
+        the same — vendors get renamed or assigned, so a name change on its
+        own is not proof of a second contract; without such a link, and when
+        in doubt, the rows stay separate records. The latest
         row is the one with the highest (fiscal start year, quarter), taken from
         the reporting_period column first, then the reference number, then the
         contract date (ties: reference sequence, reference text, file order).
@@ -193,10 +197,9 @@ class ContractsPDConnector(ConnectorBase):
         agg["av_sum"] = agg["_gkey"].map(trip.assign(_av0=trip["av"].fillna(0)).groupby("_gkey")["_av0"].sum())
         agg["ndates_ne"] = agg["_gkey"].map(m2[m2["_cdne"]].groupby("_gkey")["_cd"].nunique())
         agg["has_original"] = agg["ov_cnt"] >= 1
-        # groups that may hold more than one contract stay unfolded: more than
-        # one distinct (normalized) vendor name; or no original_value on any
-        # row and either a row without a usable reporting period or the same
-        # reporting period carrying different reference numbers.
+        # no original_value on any row and either a row without a usable
+        # reporting period or the same reporting period carrying different
+        # reference numbers keeps the group unfolded.
         vn = m2[m2["_vn"] != ""]
         agg["n_vendors"] = agg["_gkey"].map(vn.groupby("_gkey")["_vn"].nunique()).fillna(0)
         spdr = m2[m2["_rpkey"] != ""].groupby(["_gkey", "_rpkey"])["_ref"].nunique()
@@ -205,10 +208,39 @@ class ContractsPDConnector(ConnectorBase):
         noorig_blocked = ~agg["has_original"] & (
             agg["_gkey"].isin(same_period_diff_ref) | agg["_gkey"].isin(any_no_period)
         )
+        # more than one distinct vendor name is not proof of two contracts on
+        # its own: vendors get renamed or assigned. The rows are chain-linked
+        # when a later row's original_value equals an earlier row's
+        # contract_value or original_value (within $1) and the contract_date
+        # is the same (both rows dated); a multi-vendor group folds when such
+        # a link exists and stays split when none does.
+        ms = multi.sort_values(["_py", "_pq", "_ps", "_ref"], ascending=True, kind="mergesort")
+        links = set()
+        for gk, grp in ms.groupby("_gkey", sort=False):
+            if grp["_vn"].nunique() <= 1:
+                continue
+            cd = grp["_cd"].tolist()
+            cv = grp["cv"].tolist()
+            ov = grp["ov"].tolist()
+            for j in range(1, len(grp)):
+                if cd[j] == "":
+                    continue
+                for i in range(j):
+                    if cd[i] != cd[j]:
+                        continue
+                    if pd.notna(ov[j]) and pd.notna(cv[i]) and abs(ov[j] - cv[i]) <= 1.0:
+                        links.add(gk)
+                        break
+                    if pd.notna(ov[j]) and pd.notna(ov[i]) and abs(ov[j] - ov[i]) <= 1.0:
+                        links.add(gk)
+                        break
+                if gk in links:
+                    break
+        agg["chain_linked"] = agg["_gkey"].isin(links)
         agg["foldable"] = (
             (agg["has_original"] & ((agg["ov_max"] - agg["ov_min"]) <= 1.0))
             | (~agg["has_original"] & (agg["ndates_ne"] == 1) & ~noorig_blocked)
-        ) & (agg["n_vendors"] <= 1)
+        ) & ((agg["n_vendors"] <= 1) | agg["chain_linked"])
 
         mc = multi.dropna(subset=["ov"]).groupby(["_gkey", "ov"]).size().reset_index(name="cnt")
         mc = mc.sort_values(["_gkey", "cnt", "ov"], ascending=[True, False, True]).drop_duplicates("_gkey", keep="first")

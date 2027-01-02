@@ -136,11 +136,14 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
     # when it is one contract: constant original_value (within $1), or no
     # original_value but exactly one contract_date across all rows and no
     # period-based doubt (a row without a usable reporting period, or the same
-    # period carrying different reference numbers), and its rows carry at most
+    # period carrying different reference numbers). Rows that carry more than
     # one distinct vendor name (normalized for case, punctuation and legal
-    # suffixes). Amount: always (a) = the surviving row's contract_value.
-    # Placeholder procurement ids are never folded; rows without a reference
-    # number are never recorded.
+    # suffixes) still fold when chain-linked: a later row's original_value
+    # equals an earlier row's contract_value or original_value (within $1) and
+    # the contract_date is the same (both rows dated); without such a link the
+    # rows stay separate. Amount: always (a) = the surviving row's
+    # contract_value. Placeholder procurement ids are never folded; rows
+    # without a reference number are never recorded.
     df = _read_csv(src / "contracts.csv")
     w = pd.DataFrame(
         {
@@ -210,10 +213,32 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
         noorig_blocked = ~agg["has_original"] & (
             agg["gk"].isin(same_period_diff_ref) | agg["gk"].isin(any_no_period)
         )
+        links = set()
+        ms = multi.sort_values(["py", "pq", "ps", "ref"], kind="mergesort")
+        for gk, grp in ms.groupby("gk", sort=False):
+            if grp["vn"].nunique() <= 1:
+                continue
+            cd = grp["cd"].tolist()
+            cv = grp["cv"].tolist()
+            ov = grp["ov"].tolist()
+            for j in range(1, len(grp)):
+                if cd[j] == "":
+                    continue
+                for i in range(j):
+                    if cd[i] != cd[j]:
+                        continue
+                    if pd.notna(ov[j]) and pd.notna(cv[i]) and abs(ov[j] - cv[i]) <= 1.0:
+                        links.add(gk)
+                        break
+                    if pd.notna(ov[j]) and pd.notna(ov[i]) and abs(ov[j] - ov[i]) <= 1.0:
+                        links.add(gk)
+                        break
+                if gk in links:
+                    break
         agg["fold"] = (
             (agg["has_original"] & ((agg["omax"] - agg["omin"]) <= 1.0))
             | (~agg["has_original"] & (agg["ndates_ne"] == 1) & ~noorig_blocked)
-        ) & (agg["nvendors"] <= 1)
+        ) & ((agg["nvendors"] <= 1) | agg["gk"].isin(links))
         fold = agg[agg["fold"]]
         surv = (
             multi.sort_values(["py", "pq", "ps", "ref"], kind="mergesort")
