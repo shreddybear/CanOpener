@@ -49,8 +49,10 @@ class ContractsPDConnector(ConnectorBase):
         contract date (ties: reference sequence, reference text, file order).
 
         Amount rule: the amount is always (a) — the surviving row's
-        contract_value. (b) = original_value + SUM(amendment_value) is stored
-        alongside for comparison, never used as the amount. A
+        contract_value. (b) = original_value + the sum of amendment_value is
+        stored alongside for comparison, never used as the amount; the sum
+        counts each distinct (contract_value, original_value, amendment_value)
+        row once, so an identically repeated row does not inflate (b). A
         'department_figures_disagree' flag marks records where (a) and (b) differ
         by more than $1; a 'possible_keying_error' flag marks groups where one
         row's contract_value is more than 100x the median of the group's other
@@ -150,7 +152,12 @@ class ContractsPDConnector(ConnectorBase):
 
         m2 = multi.assign(_cdne=(multi["_cd"] != ""))
         agg = m2.groupby("_gkey").agg(size=("_ref", "size"), ov_min=("ov", "min"), ov_max=("ov", "max"), ov_cnt=("ov", "count")).reset_index()
-        agg["av_sum"] = agg["_gkey"].map(m2.assign(_av0=m2["av"].fillna(0)).groupby("_gkey")["_av0"].sum())
+        # the amendment sum counts each distinct (contract_value, original_value,
+        # amendment_value) triple in a group once, so a row that is published
+        # more than once (an identical repeat) does not inflate (b). Two rows
+        # are a repeat only when all three values are equal.
+        trip = m2[["_gkey", "cv", "ov", "av"]].drop_duplicates()
+        agg["av_sum"] = agg["_gkey"].map(trip.assign(_av0=trip["av"].fillna(0)).groupby("_gkey")["_av0"].sum())
         agg["ndates_ne"] = agg["_gkey"].map(m2[m2["_cdne"]].groupby("_gkey")["_cd"].nunique())
         agg["has_original"] = agg["ov_cnt"] >= 1
         agg["foldable"] = (
