@@ -13,6 +13,7 @@ Exit code 0 when every check matches, 1 otherwise.
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 
 import duckdb
@@ -107,18 +108,40 @@ def count_where(df: pd.DataFrame, col: str) -> int:
     return int(df[col].fillna("").astype(str).str.strip().ne("").sum())
 
 
+_VENDOR_SUFFIXES = ("INCORPORATED", "CORPORATION", "COMPANY", "LIMITED", "LTD", "INC", "CORP", "CO", "GP", "LLC")
+
+
+def _norm_vendor(v: str) -> str:
+    s = re.sub(r"[^A-Z0-9]+", " ", v.upper())
+    toks = []
+    for t in s.split():
+        while True:
+            for suf in _VENDOR_SUFFIXES:
+                if t.endswith(suf):
+                    t = t[: -len(suf)]
+                    break
+            else:
+                break
+        if t:
+            toks.append(t)
+    return " ".join(toks)
+
+
 def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
     # B1 fold: one contract (department + procurement_id) is reported once per
-    # quarter. Re-derive the same fold the connector applies, independently. A
-    # group folds to its most recent reporting period when it is one contract:
-    # constant original_value (within $1), or no original_value but exactly one
-    # contract_date across all rows. Amount: always (a) = the surviving row's
-    # contract_value (the original+amendments figure is stored in the DB but is
-    # not used as the amount). Placeholder procurement ids are never folded.
-    import re
-
+    # quarter. Re-derive the same fold the connector applies, independently.
+    # The latest row is ordered by fiscal start year then quarter parsed from
+    # the reporting_period column; no usable period falls back to the
+    # reference number, then the contract date. A group folds to that row only
+    # when it is one contract: constant original_value (within $1), or no
+    # original_value but exactly one contract_date across all rows and no
+    # period-based doubt (a row without a usable reporting period, or the same
+    # period carrying different reference numbers), and its rows carry at most
+    # one distinct vendor name (normalized for case, punctuation and legal
+    # suffixes). Amount: always (a) = the surviving row's contract_value.
+    # Placeholder procurement ids are never folded; rows without a reference
+    # number are never recorded.
     df = _read_csv(src / "contracts.csv")
-    df = df[df["reference_number"].fillna("").str.strip() != ""]
     w = pd.DataFrame(
         {
             "cv": _num(df["contract_value"]),
@@ -129,6 +152,8 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
             "ref": df["reference_number"].fillna("").str.strip(),
             "it": df["instrument_type"].fillna("").str.strip().str.upper(),
             "cd": df["contract_date"].fillna("").str.strip(),
+            "rp": df["reporting_period"].fillna("").str.strip(),
+            "vn": df["vendor_name"].fillna("").str.strip().map(_norm_vendor),
         }
     )
 
@@ -138,31 +163,57 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
         su = p.upper()
         return su in {"NULL", "N/A", "NA", "0", "1", "ACQUISITION CARD"} or re.fullmatch(r"#+", p) is not None
 
-    def period(r: str):
-        m = re.match(r"^(?:C-?)?(\d{4})-(\d{4})-Q([1-4])(?:-(\d+))?$", r, re.IGNORECASE)
-        return (int(m.group(2)), int(m.group(3)), int(m.group(4)) if m.group(4) else 0) if m else (0, 0, 0)
+    def rp_period(rp: str):
+        m = re.match(r"^(?:C-?\s*)?(\d{4})[-/ ]+(\d{2,4})\D*Q([1-4])\b", rp)
+        return (int(m.group(1)), int(m.group(3))) if m else None
+
+    def ref_period(r: str):
+        m = re.match(r"^(?:C-?)?(\d{4})[-](\d{4})[-]Q([1-4])(?:-(\d+))?$", r, re.IGNORECASE)
+        return (int(m.group(1)), int(m.group(3)), int(m.group(4)) if m.group(4) else 0) if m else (0, 0, 0)
+
+    def date_period(c: str):
+        m = re.match(r"^(\d{4})-\d{2}-\d{2}$", c)
+        return (int(m.group(1)), 0, 0) if m else (0, 0, 0)
 
     w["ph"] = w["pid"].map(is_ph)
-    ppd = w["ref"].map(period)
-    w["py"] = [t[0] for t in ppd]
-    w["pq"] = [t[1] for t in ppd]
-    w["ps"] = [t[2] for t in ppd]
     w["gk"] = list(zip(w["dept"], w["pid"]))
+    keys = []
+    rpkeys = []
+    for rp, ref, cd in zip(w["rp"], w["ref"], w["cd"]):
+        k = rp_period(rp)
+        if k:
+            keys.append((k[0], k[1], 0))
+            rpkeys.append(f"{k[0]}-{k[1]}")
+        else:
+            rpkeys.append("")
+            r = ref_period(ref)
+            keys.append(r if r != (0, 0, 0) else date_period(cd))
+    w["py"] = [t[0] for t in keys]
+    w["pq"] = [t[1] for t in keys]
+    w["ps"] = [t[2] for t in keys]
+    w["rpkey"] = rpkeys
     w["amt"] = w["cv"].fillna(0.0)
 
     np_ = w[~w["ph"]].copy()
     np_["gs"] = np_.groupby("gk")["pid"].transform("size")
     multi = np_[np_["gs"] >= 2]
     if not multi.empty:
-        m2 = multi.assign(_cdne=(multi["cd"] != ""), _isc=(multi["it"] == "C").astype(int))
-        agg = m2.groupby("gk").agg(omin=("ov", "min"), omax=("ov", "max"), ocnt=("ov", "count"), hasC=("_isc", "sum")).reset_index()
-        agg["avsum"] = agg["gk"].map(m2.assign(a0=m2["av"].fillna(0)).groupby("gk")["a0"].sum())
+        m2 = multi.assign(_cdne=(multi["cd"] != ""))
+        agg = m2.groupby("gk").agg(omin=("ov", "min"), omax=("ov", "max"), ocnt=("ov", "count")).reset_index()
         agg["ndates_ne"] = agg["gk"].map(m2[m2["_cdne"]].groupby("gk")["cd"].nunique())
         agg["has_original"] = agg["ocnt"] >= 1
+        vn = m2[m2["vn"] != ""]
+        agg["nvendors"] = agg["gk"].map(vn.groupby("gk")["vn"].nunique()).fillna(0)
+        spdr = m2[m2["rpkey"] != ""].groupby(["gk", "rpkey"])["ref"].nunique()
+        same_period_diff_ref = set(spdr[spdr > 1].index.get_level_values(0))
+        any_no_period = set(m2[m2["rpkey"] == ""].groupby("gk").size().index)
+        noorig_blocked = ~agg["has_original"] & (
+            agg["gk"].isin(same_period_diff_ref) | agg["gk"].isin(any_no_period)
+        )
         agg["fold"] = (
             (agg["has_original"] & ((agg["omax"] - agg["omin"]) <= 1.0))
-            | (~agg["has_original"] & (agg["ndates_ne"] == 1))
-        )
+            | (~agg["has_original"] & (agg["ndates_ne"] == 1) & ~noorig_blocked)
+        ) & (agg["nvendors"] <= 1)
         fold = agg[agg["fold"]]
         surv = (
             multi.sort_values(["py", "pq", "ps", "ref"], kind="mergesort")
@@ -181,6 +232,8 @@ def contracts_pd_expected(src: pathlib.Path) -> tuple[int, float]:
         w.loc[list(surv_amt), "amt"] = pd.Series(surv_amt)
         drop = set(multi[multi["gk"].isin(set(fold["gk"]))].index) - set(surv.index)
         w = w.drop(index=list(drop))
+    # rows without a reference number are never recorded
+    w = w[w["ref"] != ""]
     return len(w), float(w["amt"].fillna(0.0).sum())
 
 

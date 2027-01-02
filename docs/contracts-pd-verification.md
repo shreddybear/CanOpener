@@ -5,8 +5,13 @@ Ten multi-row procurement chains from the proactive-disclosure contracts source
 picked 2026-12-29 for check-by-check verification against the official
 proactive-disclosure portal (open.canada.ca dataset d8f85d91, per-department
 contract records). A chain is one (department, procurement_id, vendor) group
-with more than one disclosed row. Rows are in the fiscal-quarter order encoded
-in the reference numbers (C-YYYY-YYYY-QN-NNNN).
+with more than one disclosed row. Rows are in the order the fold uses to pick
+the latest row: fiscal start year then quarter parsed from the
+reporting_period column (e.g. 2021-2022-Q1 = 2021, Q1); a row without a
+usable reporting_period falls back to its reference number
+(C-YYYY-YYYY-QN-NNNN), then its contract date. (Earlier versions of the
+app ordered by the reference number, which picked the wrong row when a
+reference was mistyped or out of period order.)
 
 For each chain, check on the portal:
 1. how many distinct real contracts the rows represent (one contract re-disclosed

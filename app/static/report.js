@@ -50,17 +50,14 @@
     if (NONMONEY_KEY.test(String(key).replace(/[\s_-]+/g, ""))) return null;
     return money(Number(s));
   }
-  // fold flags read as plain sentences, only when set
-  const FLAG_SENTENCE = {
-    department_figures_disagree: "The department's figures for this contract disagree; see Amendments",
-    possible_keying_error: "A possible keying error — one reported value for this contract is more than 100 times the median of the others",
-  };
+  // the fold's comparison flags are not shown as sentences while their
+  // wording is undecided; the two figures they compare keep their labels
+  const HIDDEN_FLAG = new Set(["department_figures_disagree", "possible_keying_error"]);
   // one [label, value] pair per extra field; null = the field never shows
   function extraItem(k, v) {
-    if (k === "amendment_history" || k === "content") return null;
+    if (k === "amendment_history" || k === "content" || HIDDEN_FLAG.has(k)) return null;
     if (typeof v === "boolean") {
       if (!v) return null;
-      if (FLAG_SENTENCE[k]) return [null, FLAG_SENTENCE[k]];
       return [humanizeKey(k), "yes"];
     }
     if (k === "amendment_chain_rows") {
