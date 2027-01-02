@@ -38,12 +38,15 @@ class ContractsPDConnector(ConnectorBase):
         """Collapse per-reporting-period rows of one contract into a single record.
 
         One contract is reported once per quarter; each row carries the cumulative
-        contract_value for that period, so the raw rows over-count. A contract is
+        contract_value for that period, so the raw rows over-count.         A contract is
         identified by department (owner_org_title) + procurement_id. A group folds to
-        its most recent reporting period only when it is one contract: it carries a
-        constant original_value (within $1) across its rows, or it has no
+        its latest row only when it is one contract: it carries a constant
+        original_value (within $1) across its rows, or it has no
         original_value but exactly one contract_date on every row. Otherwise the
-        shared id hides unrelated contracts and it is left unfolded.
+        shared id hides unrelated contracts and it is left unfolded. The latest
+        row is the one with the highest (fiscal start year, quarter), taken from
+        the reporting_period column first, then the reference number, then the
+        contract date (ties: reference sequence, reference text, file order).
 
         Amount rule: the amount is always (a) — the surviving row's
         contract_value. (b) = original_value + SUM(amendment_value) is stored
@@ -71,20 +74,58 @@ class ContractsPDConnector(ConnectorBase):
             su = p.upper()
             return su in {"NULL", "N/A", "NA", "0", "1", "ACQUISITION CARD"} or re.fullmatch(r"#+", p) is not None
 
-        def period(ref: str):
-            # leading 'C' is optional: some rows carry the reference as
-            # C-YYYY-YYYY-Qn-seq, some CYYYY-YYYY-Qn-seq, some YYYY-YYYY-Qn-seq
+        def rp_period(rp: str):
+            # reporting_period, e.g. "2021-2022-Q1" = the fiscal year that
+            # started in 2021, Q1. Tolerates the variants present in the data:
+            # an optional leading C, - / or space between the two years, a
+            # two-digit second year ("2018-19-Q2"), a space before the quarter
+            # ("2017-2018 Q4"). The quarter is required; anything else is
+            # unusable and the row falls back to its reference number.
+            m = re.match(r"^(?:C-?\s*)?(\d{4})[-/ ]+(\d{2,4})\D*Q([1-4])\b", rp)
+            if m:
+                return (int(m.group(1)), int(m.group(3)))
+            return None
+
+        def ref_period(ref: str):
+            # reference number C-YYYY-YYYY-Qn-seq (leading 'C' optional; the
+            # CYYYY form occurs too). Returns fiscal start year, quarter, and
+            # sequence number — the same (start year, quarter) space as
+            # reporting_period, so the two signals order rows consistently.
             m = re.match(r"^(?:C-?)?(\d{4})[-](\d{4})[-]Q([1-4])(?:-(\d+))?$", ref, re.IGNORECASE)
             if m:
-                return (int(m.group(2)), int(m.group(3)), int(m.group(4)) if m.group(4) else 0)
+                return (int(m.group(1)), int(m.group(3)), int(m.group(4)) if m.group(4) else 0)
+            return (0, 0, 0)
+
+        def date_period(cd: str):
+            # contract_date is the last resort: its year, before any quarter
+            # of that year, so a dated row never beats a period-bearing one.
+            m = re.match(r"^(\d{4})-\d{2}-\d{2}$", cd)
+            if m:
+                return (int(m.group(1)), 0, 0)
             return (0, 0, 0)
 
         d["_ph"] = d["_pid"].map(is_ph)
-        ppd = d["_ref"].map(period)
-        d["_py"] = [t[0] for t in ppd]
-        d["_pq"] = [t[1] for t in ppd]
-        d["_ps"] = [t[2] for t in ppd]
         d["_gkey"] = list(zip(d["_dept"], d["_pid"]))
+        # latest-row order: fiscal start year, then quarter, parsed from the
+        # reporting_period column; a row with no usable reporting_period falls
+        # back to its reference number, then to its contract_date; a row with
+        # none of the three sorts last. Ties keep a fixed, documented order:
+        # the reference sequence number, then the reference text, then the
+        # row's original position in the file (stable sort).
+        keys = []
+        for rp, ref, cd in zip(d["reporting_period"].fillna(""), d["_ref"], d["_cd"]):
+            k = rp_period(rp)
+            if k:
+                keys.append((k[0], k[1], 0))
+            else:
+                r = ref_period(ref)
+                if r != (0, 0, 0):
+                    keys.append(r)
+                else:
+                    keys.append(date_period(cd))
+        d["_py"] = [k[0] for k in keys]
+        d["_pq"] = [k[1] for k in keys]
+        d["_ps"] = [k[2] for k in keys]
 
         d["fold_amount"] = d["cv"]
         d["fold_rows"] = 1
@@ -124,7 +165,8 @@ class ContractsPDConnector(ConnectorBase):
         foldable = foldable.assign(ov_mode=foldable["_gkey"].map(mode_ov))
         foldable_gkeys = set(foldable["_gkey"])
 
-        # most recent reporting period row per foldable group (parsed ref, not string order)
+        # latest row per foldable group, ordered by reporting_period (then
+        # reference, then contract date) — parsed period, not string order
         surv = (
             multi.sort_values(["_py", "_pq", "_ps", "_ref"], ascending=True, kind="mergesort")
             .groupby("_gkey")
