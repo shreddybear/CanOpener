@@ -11,6 +11,7 @@
   --ok-soft: #122b1c;
   --warn: #d29922;
   --bad: #f85149;
+  --console-w: 330px;
   --acc-soft: #1d3f63;
   --acc-soft-line: #2f5c8c;
   --acc-soft-text: #d2e7ff;
@@ -191,11 +192,18 @@ a { color: var(--acc); }
 .autolive { font-size: 12px; color: var(--dim); display: inline-flex; align-items: center; gap: 5px; margin-left: 4px; user-select: none; }
 
 #console {
-  position: fixed; left: auto; right: 0; top: 0; bottom: 0; width: 330px; z-index: 40;
+  position: fixed; left: auto; right: 0; top: 0; bottom: 0; width: var(--console-w); z-index: 40;
   background: #0d1117; border-left: 1px solid var(--line);
   display: flex; flex-direction: column;
 }
 #console.hidden { display: none; }
+/* with the Console open the record panel makes room beside it, so both
+   stay fully readable at the same time (the panel is capped to the space
+   left of the Console so nothing is ever hidden behind it) */
+body.console-open #drawer {
+  right: var(--console-w);
+  max-width: calc(100vw - var(--console-w) - 2px);
+}
 /* progress bars sit at the top of the panel; system messages at the bottom */
 #a-bars {
   flex: none; padding: 12px 14px 10px; display: flex; flex-direction: column;

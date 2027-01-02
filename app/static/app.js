@@ -89,6 +89,9 @@ function renderConsole() {
 function setConsole(open) {
   $("console").classList.toggle("hidden", !open);
   $("c-fab").classList.toggle("hidden", open);
+  // the record panel (and anything else pinned to the right edge) reads
+  // this to make room for the Console
+  document.body.classList.toggle("console-open", open);
   if (open) renderConsole();
 }
 
