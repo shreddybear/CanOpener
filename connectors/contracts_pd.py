@@ -33,17 +33,45 @@ class ContractsPDConnector(ConnectorBase):
         self.snapshot_at = datetime.fromisoformat(snapshot_at) if snapshot_at else None
         self.fetch_method = fetch_method
 
+    # legal-suffix tokens stripped when comparing vendor names
+    _VENDOR_SUFFIXES = ("INCORPORATED", "CORPORATION", "COMPANY", "LIMITED", "LTD", "INC", "CORP", "CO", "GP", "LLC")
+
+    @staticmethod
+    def _norm_vendor(v: str) -> str:
+        # vendor names compared case-insensitively and ignoring punctuation and
+        # legal suffixes, so "Deloitte Inc." == "DELOITTE INC" and
+        # "ASSOCIATES LTD." == "ASSOCIATESLTD"
+        s = re.sub(r"[^A-Z0-9]+", " ", v.upper())
+        toks = []
+        for t in s.split():
+            while True:
+                for suf in ContractsPDConnector._VENDOR_SUFFIXES:
+                    if t.endswith(suf):
+                        t = t[: -len(suf)]
+                        break
+                else:
+                    break
+            if t:
+                toks.append(t)
+        return " ".join(toks)
+
     @staticmethod
     def _fold_amendments(df: pd.DataFrame) -> pd.DataFrame:
         """Collapse per-reporting-period rows of one contract into a single record.
 
         One contract is reported once per quarter; each row carries the cumulative
-        contract_value for that period, so the raw rows over-count.         A contract is
+        contract_value for that period, so the raw rows over-count. A contract is
         identified by department (owner_org_title) + procurement_id. A group folds to
         its latest row only when it is one contract: it carries a constant
         original_value (within $1) across its rows, or it has no
         original_value but exactly one contract_date on every row. Otherwise the
-        shared id hides unrelated contracts and it is left unfolded. The latest
+        shared id hides unrelated contracts and it is left unfolded. A group
+        is also left unfolded when it may hold more than one contract: its
+        rows carry more than one distinct vendor name (compared normalized for
+        case, punctuation and legal suffixes), or it has no original_value
+        and one of its rows has no usable reporting period, or the same
+        reporting period carries different reference numbers. When in doubt,
+        the rows stay separate records. The latest
         row is the one with the highest (fiscal start year, quarter), taken from
         the reporting_period column first, then the reference number, then the
         contract date (ties: reference sequence, reference text, file order).
@@ -69,6 +97,7 @@ class ContractsPDConnector(ConnectorBase):
         d["_ref"] = d["reference_number"].fillna("").astype(str).str.strip()
         d["_cd"] = d["contract_date"].fillna("").astype(str).str.strip()
         d["_it"] = d["instrument_type"].fillna("").astype(str).str.strip().str.upper()
+        d["_vn"] = d["vendor_name"].fillna("").astype(str).str.strip().map(ContractsPDConnector._norm_vendor)
 
         def is_ph(p: str) -> bool:
             if p == "":
@@ -115,11 +144,14 @@ class ContractsPDConnector(ConnectorBase):
         # the reference sequence number, then the reference text, then the
         # row's original position in the file (stable sort).
         keys = []
+        rpkeys = []
         for rp, ref, cd in zip(d["reporting_period"].fillna(""), d["_ref"], d["_cd"]):
             k = rp_period(rp)
             if k:
                 keys.append((k[0], k[1], 0))
+                rpkeys.append(f"{k[0]}-{k[1]}")
             else:
+                rpkeys.append("")
                 r = ref_period(ref)
                 if r != (0, 0, 0):
                     keys.append(r)
@@ -128,6 +160,7 @@ class ContractsPDConnector(ConnectorBase):
         d["_py"] = [k[0] for k in keys]
         d["_pq"] = [k[1] for k in keys]
         d["_ps"] = [k[2] for k in keys]
+        d["_rpkey"] = rpkeys
 
         d["fold_amount"] = d["cv"]
         d["fold_rows"] = 1
@@ -139,7 +172,7 @@ class ContractsPDConnector(ConnectorBase):
         d["fold_disagree"] = False
         d["fold_keying"] = False
 
-        _helper = ["cv", "ov", "av", "_pid", "_dept", "_ref", "_cd", "_it", "_ph", "_py", "_pq", "_ps", "_gkey"]
+        _helper = ["cv", "ov", "av", "_pid", "_dept", "_ref", "_cd", "_it", "_ph", "_py", "_pq", "_ps", "_gkey", "_vn", "_rpkey"]
 
         def _clean(frame):
             return frame.drop(columns=[c for c in _helper if c in frame.columns])
@@ -160,10 +193,22 @@ class ContractsPDConnector(ConnectorBase):
         agg["av_sum"] = agg["_gkey"].map(trip.assign(_av0=trip["av"].fillna(0)).groupby("_gkey")["_av0"].sum())
         agg["ndates_ne"] = agg["_gkey"].map(m2[m2["_cdne"]].groupby("_gkey")["_cd"].nunique())
         agg["has_original"] = agg["ov_cnt"] >= 1
+        # groups that may hold more than one contract stay unfolded: more than
+        # one distinct (normalized) vendor name; or no original_value on any
+        # row and either a row without a usable reporting period or the same
+        # reporting period carrying different reference numbers.
+        vn = m2[m2["_vn"] != ""]
+        agg["n_vendors"] = agg["_gkey"].map(vn.groupby("_gkey")["_vn"].nunique()).fillna(0)
+        spdr = m2[m2["_rpkey"] != ""].groupby(["_gkey", "_rpkey"])["_ref"].nunique()
+        same_period_diff_ref = set(spdr[spdr > 1].index.get_level_values(0))
+        any_no_period = set(m2[m2["_rpkey"] == ""].groupby("_gkey").size().index)
+        noorig_blocked = ~agg["has_original"] & (
+            agg["_gkey"].isin(same_period_diff_ref) | agg["_gkey"].isin(any_no_period)
+        )
         agg["foldable"] = (
             (agg["has_original"] & ((agg["ov_max"] - agg["ov_min"]) <= 1.0))
-            | (~agg["has_original"] & (agg["ndates_ne"] == 1))
-        )
+            | (~agg["has_original"] & (agg["ndates_ne"] == 1) & ~noorig_blocked)
+        ) & (agg["n_vendors"] <= 1)
 
         mc = multi.dropna(subset=["ov"]).groupby(["_gkey", "ov"]).size().reset_index(name="cnt")
         mc = mc.sort_values(["_gkey", "cnt", "ov"], ascending=[True, False, True]).drop_duplicates("_gkey", keep="first")
